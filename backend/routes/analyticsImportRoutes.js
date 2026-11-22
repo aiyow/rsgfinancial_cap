@@ -260,7 +260,7 @@ router.get("/", async (req, res, next) => {
     const result = await pool.query(
       `SELECT p.id, p.period_start AS "periodStart", p.period_end AS "periodEnd",
         p.water_rate_per_cubic_m AS "waterRatePerCubicM", p.readings_visible_at AS "readingsVisibleAt",
-        (SELECT w.original_name FROM analytics_import_workbooks w WHERE w.billing_period_id = p.id) AS "originalFilename",
+        p.import_workbook_name AS "originalFilename",
         COUNT(DISTINCT m.id)::int AS "readingCount",
         COUNT(DISTINCT m.id) FILTER (WHERE m.validation_status = 'FLAGGED')::int AS "flaggedCount",
         MAX(f.forecast_for_month) AS "forecastForMonth",
@@ -282,8 +282,8 @@ router.get("/:periodMonth/workbook", async (req, res, next) => {
   try {
     const { periodStart } = periodDates(parsed.data);
     const result = await pool.query(
-      `SELECT p.id, w.original_name AS "originalFilename", w.workbook_data AS "workbookData"
-       FROM billing_periods p LEFT JOIN analytics_import_workbooks w ON w.billing_period_id = p.id
+      `SELECT p.id, p.import_workbook_name AS "originalFilename", p.import_workbook_data AS "workbookData"
+       FROM billing_periods p
        WHERE p.period_start = $1 AND p.period_type = 'HISTORICAL_ANALYTICS'`, [periodStart],
     );
     const period = result.rows[0];
@@ -430,18 +430,15 @@ router.post("/", upload.single("file"), async (req, res, next) => {
       FROM jsonb_to_recordset($3::jsonb) AS r(unit_id bigint,previous_reading numeric,current_reading numeric,validation_status varchar,validation_notes text)`,
     [periodId, req.user.id, JSON.stringify(importedReadings)]);
 
-    if (req.file) {
-      await client.query(
-        `INSERT INTO analytics_import_workbooks (billing_period_id, original_name, workbook_data, uploaded_by)
-         VALUES ($1, $2, $3, $4) ON CONFLICT (billing_period_id) DO UPDATE
-         SET original_name = EXCLUDED.original_name, workbook_data = EXCLUDED.workbook_data,
-           uploaded_by = EXCLUDED.uploaded_by, uploaded_at = NOW()`,
-        [periodId, workbookFilename(req.file.originalname, body.periodMonth), req.file.buffer, req.user.id],
-      );
-    } else {
-      // JSON-only integrations cannot supply an original file for their replacement readings.
-      await client.query("DELETE FROM analytics_import_workbooks WHERE billing_period_id = $1", [periodId]);
-    }
+    // JSON-only replacements clear the old original so its download reflects the new readings.
+    await client.query(
+      `UPDATE billing_periods
+       SET import_workbook_name = $2, import_workbook_data = $3, import_workbook_uploaded_by = $4,
+           import_workbook_uploaded_at = CASE WHEN $3::bytea IS NOT NULL THEN NOW() END
+       WHERE id = $1`,
+      [periodId, req.file ? workbookFilename(req.file.originalname, body.periodMonth) : null,
+        req.file?.buffer ?? null, req.file ? req.user.id : null],
+    );
     await revalidateAnalyticsReadings(client);
     await regenerateForecastsFromPeriod(client, periodId);
     await regeneratePrescriptiveRecommendations(client);

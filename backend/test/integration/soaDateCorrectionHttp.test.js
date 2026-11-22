@@ -30,6 +30,7 @@ test('SOA statement-date correction accepts advance-billed coverage and preserve
     await setup.query(`ALTER TABLE ${table} ALTER COLUMN id SET DEFAULT nextval('fixture_${table}_ids')`);
    }
   }
+  await setup.query("ALTER TABLE soa_email_deliveries ADD COLUMN IF NOT EXISTS email_type VARCHAR(20) NOT NULL DEFAULT 'PUBLICATION'");
   await setup.query(`CREATE UNIQUE INDEX fixture_allocations ON payment_charge_allocations(payment_submission_id,charge_type);
    CREATE UNIQUE INDEX fixture_notifications ON user_notifications(recipient_user_id,dedupe_key);
    INSERT INTO users(id,full_name,email,password_hash,role,is_active,approval_status,auth_version) VALUES

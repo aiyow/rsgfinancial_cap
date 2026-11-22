@@ -336,7 +336,7 @@ router.patch("/:id", allowRoles("ADMIN", "COLLECTOR"), requireId, validateBody(e
     if (before.publishedAt) {
       const deliveries = await client.query(
         `UPDATE soa_email_deliveries SET status = 'PENDING'
-         WHERE unit_bill_id = $1 AND status IN ('SENT', 'FAILED', 'PENDING') RETURNING id`,
+         WHERE unit_bill_id = $1 AND email_type = 'PUBLICATION' AND status IN ('SENT', 'FAILED', 'PENDING') RETURNING id`,
         [req.resourceId],
       );
       deliveryIds = deliveries.rows.map((row) => Number(row.id));

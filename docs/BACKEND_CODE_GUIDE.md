@@ -45,7 +45,7 @@ Multipart routes use Multer rather than `express.json` to populate file/body inp
 
 ## 2. Authentication and accounts
 
-[authRoutes.js](../backend/routes/authRoutes.js) owns registration, login, activation and recovery. [userRoutes.js](../backend/routes/userRoutes.js) owns Admin account management.
+[authRoutes.js](../backend/routes/authRoutes.js) owns account creation, activation and recovery. [loginRoutes.js](../backend/routes/loginRoutes.js) owns sign-in and sign-in verification. [userRoutes.js](../backend/routes/userRoutes.js) owns Admin account management.
 
 ### Registration, verification and approval
 
@@ -55,11 +55,11 @@ Multipart routes use Multer rather than `express.json` to populate file/body inp
 4. One transaction consumes the grant, inserts an email-verified user with `approval_status='PENDING'`, writes the audit and notifies Admin. Email verification does not grant approval.
 5. Admin separately approves the account through `userRoutes.js`. The legacy verification-link flow remains for accounts that still need email verification and preserves their current approval state.
 
-Login requires correct credentials, an active account and `APPROVED` status. `requireAuth` rechecks active/approved state and session version on protected requests. Protected SOA requests additionally require the account's current email to be verified. Approval does not create a unit assignment.
+Login checks the email and password, active status, and Admin approval before issuing a challenge. An untrusted browser must verify a six-digit email code within ten minutes. A trusted browser proves possession of its private key for up to 15 days. The optional Admin recovery setting applies only to the configured placeholder address. See the [two-step sign-in setup](../README.md#two-step-sign-in). `requireAuth` rechecks active/approved state and session version on protected requests. Protected SOA requests additionally require the account's current email to be verified. Approval does not create a unit assignment.
 
 ### JWT and session invalidation
 
-Login signs `{ id, authVersion }` for eight hours using `JWT_SECRET`. Protected requests compare that version to `users.auth_version` and use the database role. Deleting/deactivating a user or changing the session version invalidates access before token expiry.
+After successful sign-in, the API signs `{ id, authVersion }` for eight hours using `JWT_SECRET`. Protected requests compare that version to `users.auth_version` and use the database role. Deleting/deactivating a user or changing the session version invalidates access before token expiry.
 
 `POST /forgot-password` starts a six-digit OTP challenge; the current API returns explicit errors for unknown/ineligible accounts. `POST /verify-password-reset-otp` verifies the email/challenge/code and issues a reset grant. `POST /reset-password` consumes that grant, updates the password and invalidates old sessions. Codes expire after ten minutes, have five allowed attempts and a 60-second resend cooldown. Recovery is code-based, not a reset link in the email.
 
@@ -69,7 +69,7 @@ Authenticated Admin, Collector and Resident accounts can use `POST /change-passw
 
 ## 3. Database and transaction model
 
-The authoritative schema is [schema.sql](../backend/database/schema.sql) plus [numbered migrations](../backend/database/migrations/). The base schema alone is not the finished system. `initDatabase.js` executes filenames matching three digits plus underscore in sorted order. The numbered set reaches `047` and includes two distinct `022_...` files. The unnumbered `units.sql` does not match the initializer pattern. The base schema defines fresh tables. Migrations `025` and `031` add the verification and password reset columns before creating their indexes.
+The authoritative schema is [schema.sql](../backend/database/schema.sql) plus [numbered migrations](../backend/database/migrations/). The base schema alone is not the finished system. `npm run db:init` uses `backend/scripts/migrate.js` to apply filenames matching three digits plus underscore in sorted order. The numbered set reaches `051` and includes two distinct `022_...` files. The unnumbered `units.sql` does not match the initializer pattern. The base schema defines fresh tables. Migrations `025` and `031` add the verification and password reset columns before creating their indexes.
 
 There is no migration-history table. Re-executing all migrations is not a general upgrade strategy: some alter/remove data, and category-ledger activation requires a clean start. Use `db:init` for a fresh/disposable database. For an existing installation, check which migrations are already applied and run the required upgrades in order. Ledger activation follows the [category rollout reference](category-payments-rollout.md).
 
@@ -250,7 +250,8 @@ Paths include the base mounted in `server.js`. Read each module for payload/quer
 
 | Module | Endpoints and access |
 | --- | --- |
-| [authRoutes.js](../backend/routes/authRoutes.js), `/api/auth` | Public register/login, OTP password recovery (`forgot-password`, `verify-password-reset-otp`, `reset-password`), legacy email verification/resend; authenticated `GET /me` and all-role `POST /change-password`. |
+| [authRoutes.js](../backend/routes/authRoutes.js), `/api/auth` | Public account creation, OTP password recovery (`forgot-password`, `verify-password-reset-otp`, `reset-password`), legacy email verification/resend; authenticated `GET /me` and all-role `POST /change-password`. |
+| [loginRoutes.js](../backend/routes/loginRoutes.js), `/api/auth` | `POST /login` checks credentials, `POST /login/verify` verifies an email code or browser proof, and `POST /login/resend` requests another sign-in code. |
 | [registrationRoutes.js](../backend/routes/registrationRoutes.js), `/api/auth` | Public `POST /register/send-otp` and `/register/verify-otp`; verifies email and issues the grant required by account creation. |
 | [accountRoutes.js](../backend/routes/accountRoutes.js), `/api/account` | Staff `PATCH /profile`, `POST /email-change`, and `/email-change/verify`; verifies current credentials/code and updates session/account state where required. |
 | [userRoutes.js](../backend/routes/userRoutes.js), `/api/users` | Admin list/detail/create/update/delete, with current-user/deletion/approval/session guards. |
@@ -315,28 +316,28 @@ Choose `dev` for nodemon restart or `start` for normal execution; do not run bot
 
 ### Script map and effects
 
+The migration commands use one [runner](../backend/scripts/migrate.js). From the backend directory, run `node scripts/migrate.js --help` to see its targets.
+
 | Script / npm command | Purpose and effects |
 | --- | --- |
-| [initDatabase.js](../backend/scripts/initDatabase.js), `db:init` | Base schema and all numbered migrations; fresh/disposable setup, not a study command for a populated database. |
+| `db:init` | Base schema and all numbered migrations; fresh/disposable setup, not a study command for a populated database. |
 | [seedUsers.js](../backend/scripts/seedUsers.js), `seed` | Configured Admin/Collector creation with hashed passwords and duplicate-safe identity checks. |
 | [importHistoricalAnalytics.js](../backend/scripts/importHistoricalAnalytics.js), `data:import-history` | Writes historical workbook/analytics records; inspect arguments/config first. |
-| [migrateLocalReceiptsToCloudinary.js](../backend/scripts/migrateLocalReceiptsToCloudinary.js), `receipts:migrate-cloudinary` | `--dry-run` previews; normal mode uploads and updates metadata, preserving local files. |
+| `receipts:migrate-cloudinary` | `--dry-run` previews; normal mode uploads and updates metadata, preserving local files. |
 | [paymentPreflight.js](../backend/scripts/paymentPreflight.js), `payments:preflight` | Read-only policy/submission/application/advance/legacy-invoice snapshot. Output can include financial record IDs. |
-| [paymentMigration.js](../backend/scripts/paymentMigration.js), `payments:migrate` | Requires `--check` for rolled-back validation or `--activate` for persistent migration `033`; direct connection and legacy-activity blockers. |
+| `payments:migrate` | Requires `--check` for rolled-back validation or `--activate` for persistent migration `033`; direct connection and legacy-activity blockers. |
 | [paymentRegression.js](../backend/scripts/paymentRegression.js), `payments:regression` | Opt-in current-database fixtures/DDL rolled back; real unit locks and sequence IDs may advance. Use a maintenance window. |
-| [benchmarkForecasts.js](../backend/scripts/benchmarkForecasts.js), `forecasts:capture` / `forecasts:benchmark` | Captures connected-history comparison inputs; `--compare` evaluates them. Inspect flags/output paths before running. |
-| [benchmarkWorkbookHistory.js](../backend/scripts/benchmarkWorkbookHistory.js), `forecasts:benchmark-workbooks` | Forecast-policy comparisons using workbook history. |
-| [verifyForecastAnalytics.js](../backend/scripts/verifyForecastAnalytics.js), `forecasts:verify-reads` | Connected analytics read consistency checks. |
-| [investigateForecastAccuracy.js](../backend/scripts/investigateForecastAccuracy.js) | Diagnostic investigation; inspect arguments before direct invocation. |
-| [readForecastWorkbooks.py](../backend/scripts/readForecastWorkbooks.py) | Workbook-reader helper for diagnostics, not a separate prediction server. |
 | [runSoaReminders.js](../backend/scripts/runSoaReminders.js), `soa-reminders:run` | One reminder run; may update penalties/delivery rows and send real mail. |
-| [migrateRegistrationVerification.js](../backend/scripts/migrateRegistrationVerification.js), `accounts:migrate-registration` | Targeted registration-verification schema migration for an existing environment. |
-| [migrateAuditLogs.js](../backend/scripts/migrateAuditLogs.js), `audit:migrate` | Detailed audit migration; preserves the service's snapshot-based history design. |
-| [migrateProtectedSoaExports.js](../backend/scripts/migrateProtectedSoaExports.js), `soa-exports:migrate` | Installs migration `043` for protected request metadata/quotas. |
-| [migrateWebPush.js](../backend/scripts/migrateWebPush.js), `notifications:migrate` | Applies migration `044` for browser subscriptions and delivery queue. |
-| [migrateReceiptImages.js](../backend/scripts/migrateReceiptImages.js), `receipts:migrate-images` | Applies migration `045` and backfills ordered image metadata. |
-| [migrateUnitSoaNames.js](../backend/scripts/migrateUnitSoaNames.js), `soa-names:migrate` | Applies migration `046` and seeds the per-unit display name once. |
-| [migrateReceiptOcr.js](../backend/scripts/migrateReceiptOcr.js), `receipts:migrate-ocr` | Applies migration `047` for background receipt OCR. |
+| `db:migrate-table-merges` | Applies `049`–`051`. Publication and reminder emails share `soa_email_deliveries`, export quota data lives in `soa_exports`, and original analytics workbooks live in `billing_periods`. |
+| `soa-emails:migrate` | Applies the SOA email delivery merge on its own. |
+| `accounts:migrate-login` | Sets up sign-in OTP challenges and trusted browsers. |
+| `accounts:migrate-registration` | Targeted registration-verification schema migration for an existing environment. |
+| `audit:migrate` | Detailed audit migration; preserves the service's snapshot-based history design. |
+| `soa-exports:migrate` | Sets up protected SOA exports and merges their rate events into the export table. |
+| `notifications:migrate` | Applies migration `044` for browser subscriptions and delivery queue. |
+| `receipts:migrate-images` | Applies migration `045` and backfills ordered image metadata. |
+| `soa-names:migrate` | Applies migration `046` and seeds the per-unit display name once. |
+| `receipts:migrate-ocr` | Applies migration `047` for background receipt OCR. |
 | [protectedSoaPreflight.js](../backend/scripts/protectedSoaPreflight.js), `soa-exports:preflight` | Checks schema, renderer/assets, encryption and SMTP negotiation without sending a resident email. |
 
 Existing-database ledger maintenance follows [category-payments-rollout.md](category-payments-rollout.md). `npm test` does not activate policy, run reminder mail or invoke the current-database payment regression command.

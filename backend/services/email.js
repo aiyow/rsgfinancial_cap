@@ -435,7 +435,7 @@ export async function deliverSoaEmailNotifications(deliveryIds) {
       GREATEST(${billTotalSql} - ${billAppliedSql}, 0) AS "remainingBalance"
      FROM soa_email_deliveries d
      JOIN unit_bills b ON b.id = d.unit_bill_id
-     WHERE d.id = ANY($1::bigint[]) AND d.status = 'PENDING' AND b.published_at IS NOT NULL`,
+     WHERE d.id = ANY($1::bigint[]) AND d.email_type = 'PUBLICATION' AND d.status = 'PENDING' AND b.published_at IS NOT NULL`,
     [ids],
   );
 
@@ -489,9 +489,9 @@ export function reminderTypeForDueDate(dueDate, today) {
 
 async function recoverInterruptedDeliveries(database) {
   await database.query(
-    `UPDATE soa_reminder_deliveries
+    `UPDATE soa_email_deliveries
      SET status = 'FAILED', last_error = COALESCE(last_error, 'Previous reminder run ended before delivery completed.')
-     WHERE status = 'PROCESSING' AND last_attempted_at < NOW() - INTERVAL '15 minutes'`,
+     WHERE email_type <> 'PUBLICATION' AND status = 'PROCESSING' AND last_attempted_at < NOW() - INTERVAL '15 minutes'`,
   );
 }
 
@@ -525,22 +525,22 @@ async function eligibleRecipients(database, today) {
 
 async function claimReminderDelivery(database, delivery) {
   await database.query(
-    `UPDATE soa_reminder_deliveries
+    `UPDATE soa_email_deliveries
      SET status = 'SKIPPED', last_error = NULL
      WHERE unit_bill_id = $1 AND recipient_email = $2 AND due_date = $3
-       AND reminder_type <> $4 AND status IN ('PENDING', 'FAILED')`,
+       AND email_type <> $4 AND status IN ('PENDING', 'FAILED')`,
     [delivery.billId, delivery.recipientEmail, delivery.dueDate, delivery.reminderType],
   );
 
   const event = await database.query(
-    `INSERT INTO soa_reminder_deliveries
-       (unit_bill_id, recipient_user_id, recipient_name, recipient_email, due_date, reminder_type)
+    `INSERT INTO soa_email_deliveries
+       (unit_bill_id, recipient_user_id, recipient_name, recipient_email, due_date, email_type)
      VALUES ($1, $2, $3, $4, $5, $6)
-     ON CONFLICT (unit_bill_id, recipient_email, due_date, reminder_type) DO UPDATE
+     ON CONFLICT (unit_bill_id, recipient_email, due_date, email_type) DO UPDATE
        SET recipient_user_id = EXCLUDED.recipient_user_id,
            recipient_name = EXCLUDED.recipient_name,
            updated_at = NOW()
-       WHERE soa_reminder_deliveries.status IN ('PENDING', 'FAILED')
+       WHERE soa_email_deliveries.status IN ('PENDING', 'FAILED')
      RETURNING id`,
     [delivery.billId, delivery.recipientUserId, delivery.recipientName, delivery.recipientEmail, delivery.dueDate, delivery.reminderType],
   );
@@ -548,9 +548,9 @@ async function claimReminderDelivery(database, delivery) {
   if (!id) return null;
 
   const claimed = await database.query(
-    `UPDATE soa_reminder_deliveries
+    `UPDATE soa_email_deliveries
      SET status = 'PROCESSING', attempt_count = attempt_count + 1, last_attempted_at = NOW(), last_error = NULL
-     WHERE id = $1 AND status IN ('PENDING', 'FAILED') AND attempt_count < $2
+     WHERE id = $1 AND email_type <> 'PUBLICATION' AND status IN ('PENDING', 'FAILED') AND attempt_count < $2
      RETURNING id, attempt_count AS "attemptCount"`,
     [id, MAX_ATTEMPTS],
   );

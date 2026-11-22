@@ -50,7 +50,7 @@ flowchart TD
 | [App.jsx](../frontend/src/App.jsx) | The actual route table. `HomeRedirect` waits for session initialization and sends users to login or their role dashboard; unknown URLs redirect to `/`. |
 | [routes.js](../frontend/src/constants/routes.js) | `dashboardPathFor(role)` centralizes role landing paths. |
 | [auth-context.js](../frontend/src/context/auth-context.js) | Defines the React context object separately from its provider. |
-| [AuthContext.jsx](../frontend/src/context/AuthContext.jsx) | Owns user/token/initializing, `login`, `replaceToken`, `updateUser` and `logout`. Restores `condo_token` and `condo_user` from localStorage, validates the token through `/api/auth/me`, and restores an eligible Resident session if the API cannot be reached, and clears invalid sessions. |
+| [AuthContext.jsx](../frontend/src/context/AuthContext.jsx) | Owns user/token/initializing, `login`, `verifyLogin`, `replaceToken`, `updateUser` and `logout`. Restores `condo_token` and `condo_user` from localStorage, validates the token through `/api/auth/me`, and restores an eligible Resident session if the API cannot be reached, and clears invalid sessions. |
 | [useAuth.js](../frontend/src/hooks/useAuth.js) | Reads the context so pages do not import the context object directly. |
 | [ProtectedRoute.jsx](../frontend/src/components/ProtectedRoute.jsx) | Waits for initialization; redirects signed-out users to `/login`; redirects a wrong-role user to their own dashboard. Accepts `allowedRole` or `allowedRoles`. |
 
@@ -64,7 +64,7 @@ flowchart TD
 
 ### What happens at login
 
-`Login.jsx` submits credentials to `AuthProvider.login`. The provider posts to `/api/auth/login`, stores the returned token/user and updates state. The page redirects with `dashboardPathFor`. Login requires an active, Admin-approved account; email verification alone does not approve registration. A token change triggers `/api/auth/me` validation. `logout` clears browser storage and context. Password changes call `replaceToken`; staff profile/email changes use `updateUser` and replace the token when the API requires it.
+`Login.jsx` submits credentials to `AuthProvider.login`. An untrusted browser opens the [2-Step Verification dialog](../frontend/src/components/LoginVerificationDialog.jsx), where the user enters the emailed code and can opt to trust the browser for 15 days. [trustedBrowser.js](../frontend/src/services/trustedBrowser.js) stores an account-specific private key in IndexedDB and signs future challenges. The provider stores the session after the API issues a token, then the page redirects with `dashboardPathFor`. Login requires an active, Admin-approved account; email verification alone does not approve registration. A token change triggers `/api/auth/me` validation. `logout` clears browser storage and context. Password changes call `replaceToken`; staff profile/email changes use `updateUser` and replace the token when the API requires it.
 
 The cached user is for immediate UI state; the backend reloads the current user's role/active state and checks `auth_version` on protected requests. Frontend guards improve navigation but cannot enforce database access.
 
@@ -113,7 +113,7 @@ Paths below are browser routes from `App.jsx`; API paths in the third column go 
 
 | File / browser route | Purpose | Data/API |
 | --- | --- | --- |
-| [Login.jsx](../frontend/src/pages/Login.jsx), `/login` | Sign-in, remembered email and account activation handling. | `AuthProvider.login`; `/api/auth/login`. |
+| [Login.jsx](../frontend/src/pages/Login.jsx), `/login` | Sign-in, email code entry and resend, optional browser trust, remembered email and account approval handling. | `/api/auth/login`, `/api/auth/login/verify`, `/api/auth/login/resend`. |
 | [Register.jsx](../frontend/src/pages/Register.jsx), `/register` | Email OTP first, then first name/optional MI/last name and password. Successful account creation waits for separate Admin approval; no staff-role selection. | `POST /api/auth/register/send-otp`, `/register/verify-otp`, `/register`. |
 | [VerifyEmail.jsx](../frontend/src/pages/VerifyEmail.jsx), `/verify-email` | Consume a query-string token, show result, resend verification. | `GET /api/auth/verify-email?token=...`; `POST /api/auth/resend-verification`. |
 | [PendingApproval.jsx](../frontend/src/pages/PendingApproval.jsx), `/pending-approval` | Explain separate Admin approval and legacy verification resend where needed. | `POST /api/auth/resend-verification`. |
@@ -304,6 +304,7 @@ Run `dev` for normal development; `preview` serves a built `dist/` after `build`
 | [protectedSoaDownloads.mjs](../frontend/test/browser/protectedSoaDownloads.mjs) | Compact sent button, 30-minute expiry with a controlled browser clock, refresh/new-tab recovery, network retry identity, verification, and no portal PDF download. |
 | [emailTemplates.mjs](../frontend/test/browser/emailTemplates.mjs) | Nine synthetic email variants at desktop/mobile widths; generates local previews without SMTP. Imports grouped backend email/password services. |
 | [auditLogs.mjs](../frontend/test/browser/auditLogs.mjs) | Saved identities, detailed single/bulk publications, filters, pagination and no detail expansion. |
+| [loginVerification.mjs](../frontend/test/browser/loginVerification.mjs) | Sign-in code dialog, resend, trusted-browser sign-in and verification on a separate browser. |
 | [registrationOtp.mjs](../frontend/test/browser/registrationOtp.mjs), [accountActions.mjs](../frontend/test/browser/accountActions.mjs) | Registration gating and guarded account actions. |
 | [residentSoaPrivacy.mjs](../frontend/test/browser/residentSoaPrivacy.mjs) | Conceal/reveal, scrolling, fit/zoom and responsive SOA viewer behavior. |
 | [selectedUnpublish.mjs](../frontend/test/browser/selectedUnpublish.mjs), [bulkUnpublish.mjs](../frontend/test/browser/bulkUnpublish.mjs) | Selection, confirmation/password handling and batch-state refresh. |

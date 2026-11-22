@@ -78,7 +78,11 @@ export async function enrichAuditContext(client, { actorUserId, entityName, enti
   const target = auditTarget(entityName, entityId, data);
   const hasIdentity = target.unitNumber || target.fullName || (target.periodStart && target.periodEnd);
   if ((!hasIdentity || entityName === 'PAYMENT_SUBMISSION') && entityId && tables[entityName]) {
-    const result = await client.query(`SELECT to_jsonb(record) AS snapshot FROM ${tables[entityName]} record WHERE id=$1`, [entityId]);
+    const table = tables[entityName];
+    const snapshot = table === 'billing_periods'
+      ? "jsonb_build_object('period_start', record.period_start, 'period_end', record.period_end)"
+      : 'to_jsonb(record)';
+    const result = await client.query(`SELECT ${snapshot} AS snapshot FROM ${table} record WHERE id=$1`, [entityId]);
     data = { ...result.rows[0]?.snapshot, ...data };
   }
   let identity = auditTarget(entityName, entityId, data);
@@ -91,7 +95,7 @@ export async function enrichAuditContext(client, { actorUserId, entityName, enti
     if (unit) identity.unitNumber = unit.unit_number;
   }
   if (identity.periodId && (!identity.periodStart || !identity.periodEnd)) {
-    const period = (await client.query('SELECT to_jsonb(p) AS snapshot FROM billing_periods p WHERE id=$1', [identity.periodId])).rows[0]?.snapshot;
+    const period = (await client.query('SELECT period_start, period_end FROM billing_periods WHERE id=$1', [identity.periodId])).rows[0];
     identity = { ...auditTarget(entityName, entityId, period), ...identity };
   }
   if (identity.userId && !identity.fullName) {
@@ -308,17 +312,17 @@ export async function writeAuditLog({
 export async function saveDeliveryOutcomes(database, outcomes, { reminder = false } = {}) {
   if (!outcomes.length) return { sent: 0, failed: 0 };
   const client = typeof database.connect === 'function' ? await database.connect() : database;
-  const table = reminder ? 'soa_reminder_deliveries' : 'soa_email_deliveries';
+  const typeFilter = reminder ? "email_type <> 'PUBLICATION'" : "email_type = 'PUBLICATION'";
   const expected = reminder ? 'PROCESSING' : 'PENDING';
   try {
     await client.query('BEGIN');
     const affected = [];
     for (const { delivery, error } of outcomes) {
       const status = error ? 'FAILED' : 'SENT';
-      const result = await client.query(`UPDATE ${table} SET status = $2::varchar,
+      const result = await client.query(`UPDATE soa_email_deliveries SET status = $2::varchar,
         sent_at=CASE WHEN $2::varchar='SENT' THEN NOW() ELSE sent_at END,
         last_error=$3${reminder ? '' : ', attempt_count=attempt_count+1,last_attempted_at=NOW()'}
-        WHERE id=$1 AND status=$4 RETURNING id`, [delivery.id, status, error ? 'Email delivery failed.' : null, expected]);
+        WHERE id=$1 AND ${typeFilter} AND status=$4 RETURNING id`, [delivery.id, status, error ? 'Email delivery failed.' : null, expected]);
       if (!result.rows.length) continue;
       affected.push({ entityName: 'SOA_EMAIL_DELIVERY', entityId: delivery.id, unitNumber: delivery.unitNumber,
         fullName: delivery.recipientName, billId: delivery.billId, periodStart: delivery.periodStart, periodEnd: delivery.periodEnd,

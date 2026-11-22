@@ -373,7 +373,7 @@ router.put("/:id/readings", allowRoles("ADMIN", "COLLECTOR"), requireId, validat
       const deliveries = await client.query(
         `UPDATE soa_email_deliveries d SET status = 'PENDING' FROM unit_bills b
          WHERE d.unit_bill_id = b.id AND b.billing_period_id = $1 AND b.published_at IS NOT NULL
-           AND d.status IN ('SENT', 'FAILED', 'PENDING') RETURNING d.id`, [req.resourceId],
+           AND d.email_type = 'PUBLICATION' AND d.status IN ('SENT', 'FAILED', 'PENDING') RETURNING d.id`, [req.resourceId],
       );
       deliveryIds = deliveries.rows.map((row) => Number(row.id));
       const recipients = await client.query(
@@ -649,7 +649,7 @@ router.post("/:id/publish", allowRoles("ADMIN"), requireId, validateBody(publish
          WHERE b.id = ANY($1::bigint[]) AND assignment.relationship_type IN ('OWNER', 'TENANT')
            AND NULLIF(TRIM(usr.email), '') IS NOT NULL
          ORDER BY b.id, LOWER(usr.email), assignment.id
-         ON CONFLICT (unit_bill_id, recipient_email) DO NOTHING
+         ON CONFLICT (unit_bill_id, recipient_email) WHERE email_type = 'PUBLICATION' DO NOTHING
          RETURNING id, unit_bill_id AS "billId"`,
           [publishedBillIds],
       );
@@ -742,7 +742,7 @@ async function unpublishBatch(req, res, next) {
     }
     const billIds = bills.rows.map(bill => bill.id);
     const deliveries = await client.query(
-      "DELETE FROM soa_email_deliveries WHERE unit_bill_id = ANY($1::bigint[]) RETURNING id", [billIds],
+      "DELETE FROM soa_email_deliveries WHERE unit_bill_id = ANY($1::bigint[]) AND email_type = 'PUBLICATION' RETURNING id", [billIds],
     );
     await client.query(
       `DELETE FROM user_notifications WHERE notification_type = 'SOA_PUBLISHED'
@@ -791,7 +791,7 @@ router.post("/:id/bills/:billId/unpublish", allowRoles("ADMIN"), requireId, asyn
     if (!bill.rows[0]) { await client.query("ROLLBACK"); return res.status(404).json({ message: "SOA not found in this billing batch." }); }
     if (!bill.rows[0].publishedAt) { await client.query("ROLLBACK"); return res.status(409).json({ message: "This SOA is already hidden from residents." }); }
 
-    const removedDeliveries = await client.query("DELETE FROM soa_email_deliveries WHERE unit_bill_id = $1 RETURNING id", [billId]);
+    const removedDeliveries = await client.query("DELETE FROM soa_email_deliveries WHERE unit_bill_id = $1 AND email_type = 'PUBLICATION' RETURNING id", [billId]);
     await client.query(
       "DELETE FROM user_notifications WHERE notification_type = 'SOA_PUBLISHED' AND (href = $1 OR dedupe_key = $2)",
       [`/resident/bills/${billId}`, `soa-published:${billId}`],
@@ -837,7 +837,7 @@ router.post("/:id/bills/:billId/email-deliveries/retry", allowRoles("ADMIN"), re
     await client.query("BEGIN");
     const retries = await client.query(
       `UPDATE soa_email_deliveries SET status = 'PENDING'
-       WHERE unit_bill_id = $1 AND status = 'FAILED'
+       WHERE unit_bill_id = $1 AND email_type = 'PUBLICATION' AND status = 'FAILED'
        RETURNING id`,
       [billId],
     );
@@ -874,7 +874,7 @@ router.post("/:id/bills/:billId/email-deliveries/resend", allowRoles("ADMIN"), r
     await client.query("BEGIN");
     const resend = await client.query(
       `UPDATE soa_email_deliveries SET status = 'PENDING'
-       WHERE unit_bill_id = $1 AND status IN ('SENT', 'FAILED')
+       WHERE unit_bill_id = $1 AND email_type = 'PUBLICATION' AND status IN ('SENT', 'FAILED')
        RETURNING id`,
       [billId],
     );

@@ -190,7 +190,7 @@ export const billSelect = `SELECT b.id, b.unit_id AS "unitId", b.billing_period_
     'sent', COUNT(*) FILTER (WHERE delivery.status = 'SENT')::int,
     'failed', COUNT(*) FILTER (WHERE delivery.status = 'FAILED')::int,
     'pending', COUNT(*) FILTER (WHERE delivery.status = 'PENDING')::int
-   ) FROM soa_email_deliveries delivery WHERE delivery.unit_bill_id = b.id) AS "emailDelivery",
+   ) FROM soa_email_deliveries delivery WHERE delivery.unit_bill_id = b.id AND delivery.email_type = 'PUBLICATION') AS "emailDelivery",
   COALESCE(b.soa_template_snapshot, (SELECT template_data FROM soa_templates WHERE id = 1)) AS "soaTemplate",
   ${billLatePenaltySql} AS "latePenaltyAmount", ${billTotalSql} AS "totalAmount", ${approvedPaymentSql} AS "approvedAmount",
   ${unitAdvanceSql} AS "advanceBalance",

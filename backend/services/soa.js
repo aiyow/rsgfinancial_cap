@@ -470,8 +470,7 @@ export function createProtectedSoaExportService({ db, environment = process.env,
   async function ensureReady() {
     if (environment.SOA_PROTECTED_EXPORTS_ENABLED !== 'true') throw unavailable();
     if (!readiness) readiness = (async () => {
-      await db.query('SELECT encrypted_pdf, content_fingerprint FROM soa_exports LIMIT 0');
-      await db.query('SELECT ip_hash FROM soa_export_rate_events LIMIT 0');
+      await db.query('SELECT encrypted_pdf, content_fingerprint, rate_ip_hash, rate_event_at FROM soa_exports LIMIT 0');
       if (checkDependencies) return checkDependencies();
       await cleanupSoaTemporaryFiles();
       const password = randomBytes(18).toString('base64url');
@@ -489,8 +488,9 @@ export function createProtectedSoaExportService({ db, environment = process.env,
       encrypted_pdf=NULL, failure_code=CASE WHEN status IN ('PREPARING','EMAIL_PENDING') THEN 'PREPARATION_INTERRUPTED' ELSE NULL END,
       updated_at=NOW() WHERE (status IN ('PREPARING','EMAIL_PENDING') AND created_at < NOW()-INTERVAL '5 minutes')
       OR (status='READY' AND expires_at <= NOW())`);
-    await db.query("DELETE FROM soa_exports WHERE created_at < NOW()-INTERVAL '30 days'");
-    await db.query("DELETE FROM soa_export_rate_events WHERE created_at < NOW()-INTERVAL '1 hour'");
+    await db.query(`UPDATE soa_exports SET rate_ip_hash=NULL,rate_event_at=NULL
+      WHERE rate_event_at <= NOW()-INTERVAL '1 hour'`);
+    await db.query("DELETE FROM soa_exports WHERE created_at < NOW()-INTERVAL '30 days' AND rate_event_at IS NULL");
   }
 
   const selectMetadata = `SELECT id,export_reference, resident_id,unit_bill_id,soa_revision,content_fingerprint,
@@ -558,18 +558,18 @@ export function createProtectedSoaExportService({ db, environment = process.env,
       const ipHash = createHmac('sha256', environment.SOA_EXPORT_RATE_SECRET || environment.JWT_SECRET).update(String(ip)).digest('hex');
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`soa-export:ip:${ipHash}`]);
       const limits = (await client.query(`SELECT COUNT(*) FILTER(WHERE resident_id=$1)::int AS resident,
-        COUNT(*) FILTER(WHERE ip_hash=$2)::int AS ip,
-        EXTRACT(EPOCH FROM NOW()-MAX(created_at) FILTER(WHERE resident_id=$1)) AS seconds_since_latest
-        FROM soa_export_rate_events WHERE created_at > NOW()-INTERVAL '1 hour' AND (resident_id=$1 OR ip_hash=$2)`, [residentId, ipHash])).rows[0];
+        COUNT(*) FILTER(WHERE rate_ip_hash=$2)::int AS ip,
+        EXTRACT(EPOCH FROM NOW()-MAX(rate_event_at) FILTER(WHERE resident_id=$1)) AS seconds_since_latest
+        FROM soa_exports WHERE rate_event_at > NOW()-INTERVAL '1 hour' AND (resident_id=$1 OR rate_ip_hash=$2)`, [residentId, ipHash])).rows[0];
       const sinceLast = limits.seconds_since_latest === null ? Infinity : Number(limits.seconds_since_latest);
       if (limits.resident >= 5 || limits.ip >= 20 || sinceLast < 60) {
         throw exportError(429, 'EXPORT_RATE_LIMIT', 'Please wait before creating another protected SOA.', { retryAfterSeconds: sinceLast < 60 ? Math.max(1, Math.ceil(60 - sinceLast)) : 3600 });
       }
       const id = randomUUID(), ref = `SX-${randomBytes(8).toString('hex').toUpperCase()}`;
       await client.query(`INSERT INTO soa_exports(id,export_reference,resident_id,unit_bill_id,soa_revision,
-        content_fingerprint,recipient_email,idempotency_key,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'PREPARING')`,
-      [id, ref, residentId, billId, captured.bill.soaRevision || 1, captured.fingerprint, captured.email, key]);
-      await client.query('INSERT INTO soa_export_rate_events(export_id,resident_id,ip_hash) VALUES($1,$2,$3)', [id, residentId, ipHash]);
+        content_fingerprint,recipient_email,idempotency_key,status,rate_ip_hash,rate_event_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'PREPARING',$9,NOW())`,
+      [id, ref, residentId, billId, captured.bill.soaRevision || 1, captured.fingerprint, captured.email, key, ipHash]);
       const row = (await client.query(`${selectMetadata} WHERE id=$1`, [id])).rows[0];
       await client.query('COMMIT'); return { row, fresh: true };
     } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; }
@@ -599,7 +599,8 @@ export function createProtectedSoaExportService({ db, environment = process.env,
         dueDate: captured.bill.dueDate, companyName: captured.bill.soaTemplate.companyName });
       password = null;
       const ready = await db.query(`UPDATE soa_exports SET status='READY',encrypted_pdf=NULL,ready_at=NOW(),expires_at=NULL,updated_at=NOW()
-        WHERE id=$1 AND status='EMAIL_PENDING' AND created_at>NOW()-INTERVAL '5 minutes' RETURNING *`, [row.id]);
+        WHERE id=$1 AND status='EMAIL_PENDING' AND created_at>NOW()-INTERVAL '5 minutes'
+        RETURNING id,export_reference,recipient_email,status,ready_at,expires_at`, [row.id]);
       if (!ready.rowCount) throw new Error('EXPORT_INTERRUPTED');
       return publicStatus(ready.rows[0]);
     } catch {

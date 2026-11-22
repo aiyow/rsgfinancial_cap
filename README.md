@@ -28,6 +28,10 @@ Web Push sends a device alert for new in-app notifications after a user opts in.
 3. Redeploy the backend with those values. Open the HTTPS app, sign in, open the notification bell, and choose **Enable Notification**. On iPhone and iPad, open the app from its Home Screen icon before enabling it.
 4. For an end-to-end check, use a test account and device. Close the installed app, then trigger an in-app notification for that account, such as publishing a test SOA. Confirm the device alert arrives and opens Notifications.
 
+## Database table merges
+
+When upgrading an existing database, back it up and stop API instances and scheduled jobs that use it. From the backend directory, run `npm run db:migrate-table-merges`, then start the updated API. The migrations verify copied email history, active export quota events, and original analytics workbooks before removing their old tables. They can be rerun if any of the merges were already applied. A fresh database created with `npm run db:init` already includes all three merges.
+
 ## Technology
 
 - Frontend: React 19, Vite, Tailwind CSS, Recharts, and Lucide icons
@@ -161,7 +165,7 @@ Initialize the schema and all numbered migrations:
 npm run db:init
 ```
 
-This command creates the base schema and applies migrations `001` through `022` in order. The initializer does not keep a migration-history table, so use it for a new database (or a disposable local development database) and make a backup before running it against an existing database.
+This command creates the base schema and applies all numbered migrations in order. The initializer does not keep a migration-history table, so use it for a new database (or a disposable local development database) and make a backup before running it against an existing database.
 
 Create the initial Admin and Collector accounts using the values from `backend/.env`:
 

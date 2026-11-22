@@ -33,7 +33,7 @@ test('password-protected bulk SOA unpublishing is authorized, atomic and seriali
       CREATE TABLE billing_periods(id BIGINT PRIMARY KEY,period_type TEXT DEFAULT 'LIVE_BILLING',status TEXT);
       CREATE TABLE unit_bills(id BIGINT PRIMARY KEY,unit_id BIGINT REFERENCES units,billing_period_id BIGINT REFERENCES billing_periods,
         published_at TIMESTAMPTZ,published_by BIGINT,amount NUMERIC);
-      CREATE TABLE soa_email_deliveries(id BIGINT PRIMARY KEY,unit_bill_id BIGINT REFERENCES unit_bills,status TEXT,recipient_email TEXT);
+      CREATE TABLE soa_email_deliveries(id BIGINT PRIMARY KEY,unit_bill_id BIGINT REFERENCES unit_bills,status TEXT,recipient_email TEXT,email_type TEXT NOT NULL DEFAULT 'PUBLICATION');
       CREATE TABLE user_notifications(id BIGINT PRIMARY KEY,notification_type TEXT,href TEXT,dedupe_key TEXT);
       ALTER TABLE unit_bills ADD COLUMN unit_number_snapshot TEXT, ADD COLUMN period_start_snapshot DATE, ADD COLUMN period_end_snapshot DATE;
       CREATE TABLE audit_logs(context JSONB,id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,actor_user_id BIGINT,actor_name_snapshot TEXT,
@@ -147,9 +147,11 @@ test('password-protected bulk SOA unpublishing is authorized, atomic and seriali
       await setup.query('UPDATE unit_bills SET published_at=NOW(),published_by=1 WHERE id=1002');
     });
     await t.test('all 143 SOAs are hidden atomically; unrelated records and financial values stay intact',async()=>{
+      await setup.query("INSERT INTO soa_email_deliveries VALUES(998,1001,'SENT','fixture@example.invalid','DUE_SOON')");
       const result=await request();assert.equal(result.status,200,JSON.stringify(result.data));assert.equal(result.data.unpublishedCount,143);assert.equal(result.data.cancelledEmailDeliveries,143);
       assert.equal(await published(),0);assert.equal(Number((await setup.query('SELECT count(*) FROM unit_bills WHERE billing_period_id=42 AND published_by IS NOT NULL')).rows[0].count),0);
-      assert.equal(await count('soa_email_deliveries'),1);assert.equal(await count('user_notifications'),2);
+      assert.equal(await count('soa_email_deliveries'),2);assert.equal(await count('user_notifications'),2);
+      assert.equal((await setup.query("SELECT status FROM soa_email_deliveries WHERE id=998 AND email_type='DUE_SOON'")).rows[0]?.status,'SENT');
       assert.ok((await setup.query('SELECT published_at FROM unit_bills WHERE id=2011')).rows[0].published_at);
       assert.equal((await setup.query('SELECT status FROM billing_periods WHERE id=42')).rows[0].status,'FORWARDED');
       const audit=(await setup.query("SELECT * FROM audit_logs WHERE action='UNPUBLISHED'")).rows[0];

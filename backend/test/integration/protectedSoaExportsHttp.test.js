@@ -44,7 +44,9 @@ test('protected SOA exports: real PostgreSQL transactions, HTTP access, lifecycl
       for (const c of cols) if (c.column_name !== 'id') await setup.query(`ALTER TABLE ${table} ALTER COLUMN "${c.column_name}" DROP NOT NULL`);
       await setup.query(`ALTER TABLE ${table} ADD PRIMARY KEY(id)`);
     }
+    await setup.query("ALTER TABLE soa_email_deliveries ADD COLUMN IF NOT EXISTS email_type VARCHAR(20) NOT NULL DEFAULT 'PUBLICATION'");
     await setup.query(await readFile(new URL('../../database/migrations/043_protected_soa_exports.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('../../database/migrations/050_merge_soa_export_rate_events.sql', import.meta.url), 'utf8'));
     await setup.query(`INSERT INTO users(id,full_name,email,password_hash,role,is_active,approval_status,email_verified,auth_version) VALUES
       (1,'Tanjiro Kamado','resident@example.invalid','unused','RESIDENT',TRUE,'APPROVED',TRUE,0),
       (2,'Other Resident','other@example.invalid','unused','RESIDENT',TRUE,'APPROVED',TRUE,0),
@@ -63,7 +65,17 @@ test('protected SOA exports: real PostgreSQL transactions, HTTP access, lifecycl
     nodemailer.createTransport = () => ({ async sendMail(message) { verification.push(message); return { accepted: [message.to] }; }, close() {} });
     const scoped = {
       query: (...args) => db.query(...args),
-      async connect() { const c = await db.connect(); return { async query(sql, params) { if (failReservation && sql.startsWith('INSERT INTO soa_export_rate_events')) throw new Error('Fixture reservation failure'); return c.query(sql, params); }, release: () => c.release() }; },
+      async connect() {
+        const c = await db.connect();
+        return {
+          async query(sql, params) {
+            const result = await c.query(sql, params);
+            if (failReservation && sql.startsWith('INSERT INTO soa_exports')) throw new Error('Fixture reservation failure');
+            return result;
+          },
+          release: () => c.release(),
+        };
+      },
     };
     pool.query = (...args) => scoped.query(...args); pool.connect = () => scoped.connect();
     const service = createProtectedSoaExportService({ db: scoped, environment, checkDependencies: async () => {},
@@ -82,9 +94,14 @@ test('protected SOA exports: real PostgreSQL transactions, HTTP access, lifecycl
     }
     const create = (key = randomUUID(), options = {}) => request('/bills/100/protected-exports', { method: 'POST', key, ...options });
     const clearQuota = async () => {
-      await setup.query('DELETE FROM soa_export_rate_events');
+      await setup.query('UPDATE soa_exports SET rate_ip_hash=NULL,rate_event_at=NULL WHERE rate_event_at IS NOT NULL');
       await setup.query("UPDATE soa_exports SET ready_at=NOW()-INTERVAL '31 minutes' WHERE ready_at IS NOT NULL");
     };
+    const addQuotaEvents = (residentId, hash, count) => setup.query(`INSERT INTO soa_exports
+      (id,export_reference,resident_id,unit_bill_id,soa_revision,content_fingerprint,recipient_email,idempotency_key,status,rate_ip_hash,rate_event_at)
+      SELECT gen_random_uuid(),'FIX-'||left(gen_random_uuid()::text,24),$1,100,1,repeat('a',64),
+        'fixture@example.invalid',gen_random_uuid(),'FAILED',$2,NOW()-INTERVAL '2 minutes'
+      FROM generate_series(1,$3::int)`, [residentId, hash, count]);
     let first, firstKey;
     await t.test('email attachment only; duplicate clicks share preparation and one SOA email, never a portal download', async () => {
       let entered; const pending = new Promise(resolve => { entered = resolve; }); pauseEmail = entered;
@@ -130,7 +147,7 @@ test('protected SOA exports: real PostgreSQL transactions, HTTP access, lifecycl
       await setup.query("UPDATE soa_exports SET ready_at=NOW()-INTERVAL '29 minutes 50 seconds' WHERE id=$1", [first.data.exportId]);
       assert.equal((await create()).status, 429, 'Cooldown remains active just before 30 minutes');
       await setup.query("UPDATE soa_exports SET ready_at=NOW()-INTERVAL '30 minutes 1 second' WHERE id=$1", [first.data.exportId]);
-      await setup.query("UPDATE soa_export_rate_events SET created_at=NOW()-INTERVAL '2 minutes'");
+      await setup.query("UPDATE soa_exports SET rate_event_at=NOW()-INTERVAL '2 minutes' WHERE rate_event_at IS NOT NULL");
       assert.equal((await request('/bills/100/protected-exports')).data.status, 'AVAILABLE');
       assert.equal((await create()).data.status, 'READY'); assert.equal(deliveries.length, count + 1);
     });
@@ -190,11 +207,11 @@ test('protected SOA exports: real PostgreSQL transactions, HTTP access, lifecycl
       assert.equal((await setup.query('SELECT COUNT(*)::int AS n FROM soa_exports')).rows[0].n, before);
       const ready = await create(), key = (await setup.query('SELECT idempotency_key FROM soa_exports WHERE id=$1', [ready.data.exportId])).rows[0].idempotency_key;
       assert.equal((await create()).status, 429); assert.equal((await create(key)).data.exportId, ready.data.exportId);
-      const hash = (await setup.query('SELECT ip_hash FROM soa_export_rate_events LIMIT 1')).rows[0].ip_hash;
+      const hash = (await setup.query('SELECT rate_ip_hash FROM soa_exports WHERE id=$1', [ready.data.exportId])).rows[0].rate_ip_hash;
       await clearQuota();
-      await setup.query(`INSERT INTO soa_export_rate_events SELECT gen_random_uuid(),1,$1,NOW()-INTERVAL '2 minutes' FROM generate_series(1,5)`, [hash]);
+      await addQuotaEvents(1, hash, 5);
       assert.equal((await create()).status, 429);
-      await clearQuota(); await setup.query(`INSERT INTO soa_export_rate_events SELECT gen_random_uuid(),2,$1,NOW()-INTERVAL '2 minutes' FROM generate_series(1,20)`, [hash]);
+      await clearQuota(); await addQuotaEvents(2, hash, 20);
       assert.equal((await create()).status, 429);
       const recreated = createProtectedSoaExportService({ db: scoped, environment, checkDependencies: async () => {} });
       await assert.rejects(recreated.create(100, 1, randomUUID(), '127.0.0.1'), error => error.status === 429);
@@ -213,7 +230,7 @@ test('protected SOA exports: real PostgreSQL transactions, HTTP access, lifecycl
       await setup.query("UPDATE soa_exports SET status='EMAIL_PENDING',created_at=NOW()-INTERVAL '6 minutes',expires_at=NULL WHERE id=$1", [ready.data.exportId]);
       await service.cleanup();
       const stale = (await setup.query('SELECT status,encrypted_pdf FROM soa_exports WHERE id=$1', [ready.data.exportId])).rows[0]; assert.equal(stale.status, 'FAILED'); assert.equal(stale.encrypted_pdf, null);
-      await setup.query("UPDATE soa_exports SET created_at=NOW()-INTERVAL '31 days' WHERE id=$1", [ready.data.exportId]); await service.cleanup();
+      await setup.query("UPDATE soa_exports SET created_at=NOW()-INTERVAL '31 days', rate_event_at=NOW()-INTERVAL '31 days' WHERE id=$1", [ready.data.exportId]); await service.cleanup();
       assert.equal((await request(`/soa-exports/${ready.data.exportId}`)).status, 404);
       await clearQuota(); const deleted = await create(); await setup.query('DELETE FROM unit_bills WHERE id=100');
       assert.equal((await request(`/soa-exports/${deleted.data.exportId}/file`)).status, 404);
