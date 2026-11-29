@@ -73,6 +73,12 @@ services:
       - path: /admin/**
         name: X-Robots-Tag
         value: noindex, nofollow
+      - path: /super-admin
+        name: X-Robots-Tag
+        value: noindex, nofollow
+      - path: /super-admin/**
+        name: X-Robots-Tag
+        value: noindex, nofollow
       - path: /collector
         name: X-Robots-Tag
         value: noindex, nofollow

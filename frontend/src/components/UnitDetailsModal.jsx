@@ -70,7 +70,7 @@ export default function UnitDetailsModal({ unitId, onClose }) {
     return () => { active = false; controller.abort() }
   }, [attempt, token, unitId])
 
-  const billRoot = user.role === 'ADMIN' ? '/admin/soa/bills' : '/collector/bills'
+  const billRoot = { SUPER_ADMIN: '/super-admin/bills', ADMIN: '/admin/soa/bills', COLLECTOR: '/collector/bills' }[user.role]
   return <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/35 p-3 sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
     <section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="unit-details-title" tabIndex={-1} className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl bg-white p-4 text-[var(--ink)] shadow-xl outline-none sm:p-6">
       <div className="flex items-start justify-between gap-4">

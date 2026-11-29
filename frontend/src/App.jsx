@@ -13,6 +13,7 @@ import AdminUnitsPage from './pages/admin/AdminUnitsPage'
 import AdminUnitsViewPage from './pages/admin/AdminUnitsViewPage'
 import AdminUsersPage from './pages/admin/AdminUsersPage'
 import RegistrationRequestsPage from './pages/admin/RegistrationRequestsPage'
+import OperationalDashboard from './pages/shared/OperationalDashboard'
 import AdminSoaPage from './pages/admin/AdminSoaPage'
 import AdminSoaBatchPage from './pages/admin/AdminSoaBatchPage'
 import AdminSoaBillPage from './pages/admin/AdminSoaBillPage'
@@ -38,7 +39,7 @@ import ProfilePage from './pages/shared/ProfilePage'
 import SettingsPage from './pages/shared/SettingsPage'
 import NotificationsPage from './pages/shared/NotificationsPage'
 
-const authenticatedRoles = ['ADMIN', 'COLLECTOR', 'RESIDENT']
+const authenticatedRoles = ['SUPER_ADMIN', 'ADMIN', 'COLLECTOR', 'RESIDENT']
 
 function HomeRedirect() {
   const { user, initializing } = useAuth()
@@ -62,22 +63,27 @@ export default function App() {
 
       {/* ADMIN ROUTES */}
       <Route path="/admin" element={<ProtectedRoute allowedRole="ADMIN"><AdminDashboard /></ProtectedRoute>} />
-      <Route path="/admin/users" element={<ProtectedRoute allowedRole="ADMIN"><AdminUsersPage /></ProtectedRoute>} />
+      <Route path="/admin/users" element={<ProtectedRoute allowedRole="ADMIN"><Navigate to="/admin/registration-requests" replace /></ProtectedRoute>} />
       <Route path="/admin/registration-requests" element={<ProtectedRoute allowedRole="ADMIN"><RegistrationRequestsPage /></ProtectedRoute>} />
       <Route path="/admin/units" element={<ProtectedRoute allowedRole="ADMIN"><AdminUnitsViewPage /></ProtectedRoute>} />
-      <Route path="/admin/units/manage" element={<ProtectedRoute allowedRole="ADMIN"><AdminUnitsPage /></ProtectedRoute>} />
-      <Route path="/admin/assignments" element={<ProtectedRoute allowedRole="ADMIN"><Navigate to="/admin/units/manage" replace /></ProtectedRoute>} />
       <Route path="/admin/soa" element={<ProtectedRoute allowedRole="ADMIN"><AdminSoaPage /></ProtectedRoute>} />
       <Route path="/admin/soa/batches/:periodId" element={<ProtectedRoute allowedRole="ADMIN"><AdminSoaBatchPage /></ProtectedRoute>} />
       <Route path="/admin/soa/bills/:id" element={<ProtectedRoute allowedRole="ADMIN"><AdminSoaBillPage /></ProtectedRoute>} />
       <Route path="/admin/soa/bills/:id/view" element={<ProtectedRoute allowedRole="ADMIN"><AdminSoaBillPage readOnly /></ProtectedRoute>} />
       <Route path="/admin/payments" element={<ProtectedRoute allowedRole="ADMIN"><AdminPaymentsPage /></ProtectedRoute>} />
       <Route path="/admin/payments/:id" element={<ProtectedRoute allowedRole="ADMIN"><AdminPaymentPage /></ProtectedRoute>} />
-      <Route path="/admin/audit-logs" element={<ProtectedRoute allowedRole="ADMIN"><AdminAuditLogsPage /></ProtectedRoute>} />
       <Route path="/admin/analytics" element={<ProtectedRoute allowedRole="ADMIN"><AnalyticsPage /></ProtectedRoute>} />
       <Route path="/admin/soa-template" element={<ProtectedRoute allowedRole="ADMIN"><CollectorSoaTemplatePage /></ProtectedRoute>} />
       <Route path="/admin/reports" element={<ProtectedRoute allowedRole="ADMIN"><FinancialReportsPage /></ProtectedRoute>} />
       <Route path="/admin/billing-errors" element={<ProtectedRoute allowedRole="ADMIN"><BillingErrorsPage /></ProtectedRoute>} />
+
+      <Route path="/super-admin" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><OperationalDashboard role="SUPER_ADMIN" /></ProtectedRoute>} />
+      <Route path="/super-admin/users" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><AdminUsersPage /></ProtectedRoute>} />
+      <Route path="/super-admin/units" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><AdminUnitsPage /></ProtectedRoute>} />
+      <Route path="/super-admin/bills/:id" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><AdminSoaBillPage readOnly /></ProtectedRoute>} />
+      <Route path="/super-admin/activity-log" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><AdminAuditLogsPage /></ProtectedRoute>} />
+      <Route path="/super-admin/analytics" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><AnalyticsPage /></ProtectedRoute>} />
+      <Route path="/super-admin/reports" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><FinancialReportsPage /></ProtectedRoute>} />
 
       {/* COLLECTOR ROUTES */}
       <Route path="/collector" element={<ProtectedRoute allowedRole="COLLECTOR"><CollectorDashboard /></ProtectedRoute>} />

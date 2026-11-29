@@ -315,7 +315,7 @@ router.post("/reset-password", validateBody(resetPasswordSchema), async (req, re
   }
 });
 
-router.post("/change-password", requireAuth, allowRoles("ADMIN", "COLLECTOR", "RESIDENT"), validateBody(changePasswordSchema), async (req, res, next) => {
+router.post("/change-password", requireAuth, allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR", "RESIDENT"), validateBody(changePasswordSchema), async (req, res, next) => {
   let client;
   try {
     const { currentPassword, newPassword } = req.validatedBody;

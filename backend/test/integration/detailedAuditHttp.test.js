@@ -25,7 +25,7 @@ test('audit API preserves snapshots, redacts secrets, pages all history and comm
     await setup.query(`CREATE SCHEMA "${schema}"`); created = true;
     assert.equal((await setup.query('SELECT current_schema() AS schema')).rows[0].schema, schema);
     await setup.query(`CREATE TABLE users(id BIGINT PRIMARY KEY,full_name TEXT,email TEXT,role TEXT,is_active BOOLEAN DEFAULT TRUE,approval_status TEXT DEFAULT 'APPROVED',auth_version INTEGER DEFAULT 0);
-      INSERT INTO users(id,full_name,email,role) VALUES(1,'Original Admin','admin@example.invalid','ADMIN'),(2,'Other Admin','other@example.invalid','ADMIN'),(3,'Collector','collector@example.invalid','COLLECTOR'),(4,'Resident','resident@example.invalid','RESIDENT');
+      INSERT INTO users(id,full_name,email,role) VALUES(1,'Original Admin','admin@example.invalid','ADMIN'),(2,'Super Admin','other@example.invalid','SUPER_ADMIN'),(3,'Collector','collector@example.invalid','COLLECTOR'),(4,'Resident','resident@example.invalid','RESIDENT');
       CREATE TABLE audit_logs(LIKE public.audit_logs INCLUDING DEFAULTS INCLUDING IDENTITY INCLUDING GENERATED INCLUDING CONSTRAINTS);
       CREATE TABLE units(LIKE public.units INCLUDING DEFAULTS INCLUDING IDENTITY INCLUDING GENERATED);
       CREATE TABLE unit_assignments(unit_id BIGINT,end_date DATE);

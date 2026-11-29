@@ -40,7 +40,7 @@ const deleteUserSchema = z.object({
   currentPassword: z.string().min(8).max(256).optional(),
 }).strict();
 
-router.use(requireAuth, allowRoles("ADMIN"));
+router.use(requireAuth, allowRoles("SUPER_ADMIN"));
 
 router.get("/", async (req, res, next) => {
   try {
@@ -117,11 +117,11 @@ router.patch("/:id", requireId, validateBody(updateUserSchema), async (req, res,
       return res.status(409).json({ message: "Account details can be changed after the registration is approved." });
     }
 
-    if (req.resourceId === Number(req.user.id)
-      && (body.isActive === false || (body.role && body.role !== "ADMIN"))) {
+    const before = beforeResult.rows[0];
+    if (before.role === "SUPER_ADMIN") {
       await client.query("ROLLBACK");
       return res.status(403).json({
-        message: "You cannot deactivate your own account or remove your own Admin role.",
+        message: "Super Admin accounts are provisioned separately. Use Account Settings to manage your own sign-in details.",
       });
     }
 
@@ -166,6 +166,12 @@ router.patch("/:id", requireId, validateBody(updateUserSchema), async (req, res,
       values.push(await hashPassword(body.password));
       updates.push(`password_hash = $${values.length}`);
     }
+    const roleChanged = body.role !== undefined && body.role !== before.role;
+    const activationChanged = body.isActive !== undefined && body.isActive !== before.isActive;
+    const emailChanged = body.email !== undefined && body.email !== before.email;
+    if (roleChanged || activationChanged || emailChanged || body.password !== undefined) {
+      updates.push('auth_version = auth_version + 1');
+    }
 
     values.push(req.resourceId);
     const result = await client.query(
@@ -182,6 +188,8 @@ router.patch("/:id", requireId, validateBody(updateUserSchema), async (req, res,
       action: "UPDATE",
       oldValues: beforeResult.rows[0],
       newValues: { ...result.rows[0], ...(body.password !== undefined ? { credentialChanged: true } : {}) },
+      accessAlert: roleChanged ? 'User role changed'
+        : activationChanged ? (body.isActive ? 'Account reactivated' : 'Account suspended') : null,
     });
     await client.query("COMMIT");
     return res.json({ message: "User updated.", user: result.rows[0] });
@@ -210,6 +218,10 @@ router.delete("/:id", requireId, validateBody(deleteUserSchema), async (req, res
     if (!existingUser.rows[0]) {
       await client.query("ROLLBACK");
       return res.status(404).json({ message: "User not found." });
+    }
+    if (existingUser.rows[0].role === "SUPER_ADMIN") {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ message: "Super Admin accounts are managed through separate provisioning." });
     }
 
     const activeAssignments = await openAccountAssignments(client, req.resourceId);

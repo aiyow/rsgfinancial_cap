@@ -74,10 +74,12 @@ test('account action safeguards, balances, rollback, and concurrent changes', as
         component TEXT,amount_applied NUMERIC);
       CREATE TABLE billing_error_reports(id BIGINT PRIMARY KEY,reported_by BIGINT REFERENCES users ON DELETE RESTRICT);
       CREATE TABLE audit_logs(context JSONB,id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,actor_user_id BIGINT REFERENCES users ON DELETE SET NULL,actor_name_snapshot TEXT,
-        actor_role_snapshot TEXT,entity_name TEXT,entity_id BIGINT,action TEXT,old_values JSONB,new_values JSONB,remarks TEXT);`);
+        actor_role_snapshot TEXT,entity_name TEXT,entity_id BIGINT,action TEXT,old_values JSONB,new_values JSONB,remarks TEXT);
+      CREATE TABLE user_notifications (recipient_user_id BIGINT, notification_type TEXT, title TEXT, message TEXT,
+        href TEXT, dedupe_key TEXT, UNIQUE (recipient_user_id,dedupe_key));`);
     const hash = await bcrypt.hash('TestAdmin7!xy',4);
     for (let id=1;id<=20;id++) await setup.query(`INSERT INTO users(id,full_name,email,password_hash,role,is_active,auth_version)
-      VALUES($1,$2,$3,$4,$5,TRUE,0)`,[id,'Guard Test '+id,`guard${id}@example.invalid`,hash,id===1?'ADMIN':id===20?'COLLECTOR':'RESIDENT']);
+      VALUES($1,$2,$3,$4,$5,TRUE,0)`,[id,'Guard Test '+id,`guard${id}@example.invalid`,hash,id===1?'SUPER_ADMIN':id===20?'COLLECTOR':'RESIDENT']);
     for (const id of [10,11,12,13,14,15,16,17,18,30,31,32]) await setup.query('INSERT INTO units(id,unit_number) VALUES($1,$2)',[id,'Test '+id]);
     const assign = async(user,unit,type='OWNER',ended=false) => (await setup.query(`INSERT INTO unit_assignments(unit_id,user_id,relationship_type,end_date)
       VALUES($1,$2,$3,CASE WHEN $4 THEN CURRENT_DATE ELSE NULL END) RETURNING id`,[unit,user,type,ended])).rows[0].id;

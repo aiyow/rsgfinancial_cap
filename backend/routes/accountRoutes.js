@@ -27,7 +27,7 @@ const emailSchema = z.object({
 }).strict();
 const verifySchema = z.object({ challengeId: z.uuid(), otp: z.string().regex(/^\d{6}$/, 'Enter the six-digit code.') }).strict();
 
-router.use(requireAuth, allowRoles('ADMIN', 'COLLECTOR'));
+router.use(requireAuth, allowRoles('SUPER_ADMIN', 'ADMIN', 'COLLECTOR'));
 
 async function ensureEmailAvailable(client, email, userId) {
   const existing = await client.query('SELECT 1 FROM users WHERE LOWER(BTRIM(email)) = $1 AND id <> $2 LIMIT 1', [email, userId]);

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { AlertTriangle, Building2, CircleDollarSign, Droplets, FileText, Gauge, ReceiptText, RefreshCw, TrendingUp, UserRoundCheck, WalletCards } from 'lucide-react'
+import { AlertTriangle, Building2, CircleDollarSign, Droplets, FileText, Gauge, ScrollText, ReceiptText, RefreshCw, TrendingUp, UserRoundCheck, WalletCards } from 'lucide-react'
 import DashboardLayout, { EmptyRow, Panel } from '../../components/DashboardLayout'
 import useAuth from '../../hooks/useAuth'
 import { apiRequest } from '../../services/api'
@@ -198,8 +198,17 @@ export default function OperationalDashboard({ role }) {
     : `${collectionRateChange >= 0 ? '↗' : '↘'} ${collectionRateChange >= 0 ? '+' : ''}${collectionRateChange.toFixed(1)}% vs last month`
   const latestActualWater = [...waterTrend].reverse().find((row) => row.actualConsumption !== null)
   const latestWaterForecast = [...waterTrend].reverse().find((row) => row.projectedConsumption !== null)
-  const roleIsAdmin = role === 'ADMIN'
-  const actions = roleIsAdmin
+  const isSuperAdmin = role === 'SUPER_ADMIN'
+  const roleIsAdmin = isSuperAdmin || role === 'ADMIN'
+  const analyticsPath = isSuperAdmin ? '/super-admin/analytics' : roleIsAdmin ? '/admin/analytics' : '/collector/analytics'
+  const actions = isSuperAdmin
+    ? [
+      { title: 'User management', value: metrics.activeResidentAccounts || 0, description: 'Active resident accounts', to: '/super-admin/users', icon: UserRoundCheck },
+      { title: 'Financial reports', value: metrics.overdueBills || 0, description: 'Overdue statements', to: '/super-admin/reports', icon: FileText },
+      { title: 'Water analytics', value: metrics.openRecommendations || 0, description: 'Open water recommendations', to: analyticsPath, icon: Gauge },
+      { title: 'Activity log', value: metrics.pendingAccountVerifications || 0, description: 'Pending registration requests', to: '/super-admin/activity-log', icon: ScrollText },
+    ]
+    : roleIsAdmin
     ? [
       { title: 'Payment verification', value: metrics.pendingPayments || 0, description: 'Payment proof(s) waiting for review', to: '/admin/payments', icon: ReceiptText },
       { title: 'Registration requests', value: metrics.pendingAccountVerifications || 0, description: 'Resident applications awaiting review', to: '/admin/registration-requests', icon: UserRoundCheck },
@@ -214,7 +223,7 @@ export default function OperationalDashboard({ role }) {
 
   const waterOutlook = data && (
     <Panel title="Water outlook" description="Latest validated use and the next available forecast.">
-          <div className="space-y-4"><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-1"><div className="rounded-xl bg-sky-50 p-4"><div className="flex items-center gap-2 text-sky-800"><Droplets size={17} /><p className="capitalize text-xs font-black tracking-wide">Latest actual use</p></div><p className="mt-2 text-2xl font-black text-slate-900">{latestActualWater ? `${latestActualWater.actualConsumption.toFixed(1)} m³` : '—'}</p><p className="mt-1 text-xs text-slate-600">{latestActualWater ? `${latestActualWater.label} · ${money(latestActualWater.actualWaterBill)}` : 'No validated reading yet'}</p></div><div className="rounded-xl bg-violet-50 p-4"><div className="flex items-center gap-2 text-violet-800"><TrendingUp size={17} /><p className="capitalize text-xs font-black tracking-wide">Next forecast</p></div><p className="mt-2 text-2xl font-black text-slate-900">{latestWaterForecast ? `${latestWaterForecast.projectedConsumption.toFixed(1)} m³` : '—'}</p><p className="mt-1 text-xs text-slate-600">{latestWaterForecast ? `${latestWaterForecast.label} · est. ${money(latestWaterForecast.projectedWaterBill)}` : 'No ready forecast yet'}</p></div></div><div className="rounded-xl border border-[var(--border)] bg-[var(--app-bg)] p-3"><p className="capitalize text-sm font-bold text-[var(--ink)]">Forecast coverage</p><p className="mt-1 text-xs text-[var(--muted)]">{data.analytics?.latestForecast?.ready || 0} of {data.analytics?.latestForecast?.total || 0} homes have a ready forecast; {data.analytics?.latestForecast?.excluded || 0} need more valid meter history.</p></div><Link to={roleIsAdmin ? '/admin/analytics' : '/collector/analytics'} className="capitalize inline-flex items-center gap-2 text-sm font-bold text-[var(--primary)] hover:underline">Open Water Usage <span aria-hidden="true">→</span></Link></div>
+          <div className="space-y-4"><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-1"><div className="rounded-xl bg-sky-50 p-4"><div className="flex items-center gap-2 text-sky-800"><Droplets size={17} /><p className="capitalize text-xs font-black tracking-wide">Latest actual use</p></div><p className="mt-2 text-2xl font-black text-slate-900">{latestActualWater ? `${latestActualWater.actualConsumption.toFixed(1)} m³` : '—'}</p><p className="mt-1 text-xs text-slate-600">{latestActualWater ? `${latestActualWater.label} · ${money(latestActualWater.actualWaterBill)}` : 'No validated reading yet'}</p></div><div className="rounded-xl bg-violet-50 p-4"><div className="flex items-center gap-2 text-violet-800"><TrendingUp size={17} /><p className="capitalize text-xs font-black tracking-wide">Next forecast</p></div><p className="mt-2 text-2xl font-black text-slate-900">{latestWaterForecast ? `${latestWaterForecast.projectedConsumption.toFixed(1)} m³` : '—'}</p><p className="mt-1 text-xs text-slate-600">{latestWaterForecast ? `${latestWaterForecast.label} · est. ${money(latestWaterForecast.projectedWaterBill)}` : 'No ready forecast yet'}</p></div></div><div className="rounded-xl border border-[var(--border)] bg-[var(--app-bg)] p-3"><p className="capitalize text-sm font-bold text-[var(--ink)]">Forecast coverage</p><p className="mt-1 text-xs text-[var(--muted)]">{data.analytics?.latestForecast?.ready || 0} of {data.analytics?.latestForecast?.total || 0} homes have a ready forecast; {data.analytics?.latestForecast?.excluded || 0} need more valid meter history.</p></div><Link to={analyticsPath} className="capitalize inline-flex items-center gap-2 text-sm font-bold text-[var(--primary)] hover:underline">Open Water Usage <span aria-hidden="true">→</span></Link></div>
         </Panel>
   )
 
@@ -232,7 +241,7 @@ export default function OperationalDashboard({ role }) {
   )
   const waterBillChart = <WaterTrendChart waterTrend={waterTrend} isAdmin={roleIsAdmin} guidance={data?.analytics?.adminWaterGuidance} />
 
-  return <DashboardLayout title={roleIsAdmin ? 'Dashboard' : 'Billing Associate Dashboard'} description="Live operational overview of billing, payments, occupancy, and water use.">
+  return <DashboardLayout title={isSuperAdmin ? 'Super Admin Dashboard' : roleIsAdmin ? 'Dashboard' : 'Billing Associate Dashboard'} description="Live operational overview of billing, payments, occupancy, and water use.">
     {error && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {!data ? <Panel title="Loading dashboard"><EmptyRow message="Loading your latest billing summary..." /></Panel> : <>
       <div className="space-y-4">

@@ -7,7 +7,7 @@ import { apiRequest } from '../../services/api'
 import PasswordField from '../../components/PasswordInput'
 import { passwordError } from '../../utils/passwordPolicy'
 
-const roleLabel = (role) => ({ ADMIN: 'Admin', COLLECTOR: 'Billing Associate', RESIDENT: 'Resident' }[role] || role)
+const roleLabel = (role) => ({ SUPER_ADMIN: 'Super Admin', ADMIN: 'Admin', COLLECTOR: 'Billing Associate', RESIDENT: 'Resident' }[role] || role)
 
 export default function ProfilePage() {
   const { user, token, replaceToken, offline } = useAuth()

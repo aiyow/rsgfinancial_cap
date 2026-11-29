@@ -25,7 +25,7 @@ test('email-first signup, durable limits, one-time verification and separate app
  const original={query:pool.query,connect:pool.connect,transport:nodemailer.createTransport};
  const keys=['JWT_SECRET','SMTP_HOST','SMTP_USER','SMTP_PASSWORD','SMTP_FROM'];
  const environment=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
- const mail=[];let server,created=false,failMail=false,failNotifications=false;
+ const mail=[];let server,created=false,failMail=false,failNotifications=false,failAssignment=false;
  try {
   await setup.query(`CREATE SCHEMA "${schema}"`);created=true;
   assert.equal((await setup.query('SELECT current_schema() AS schema')).rows[0].schema,schema);
@@ -38,7 +38,7 @@ test('email-first signup, durable limits, one-time verification and separate app
    INSERT INTO units VALUES (10,'305'),(11,'402');
    CREATE TABLE unit_assignments(id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,user_id BIGINT REFERENCES users(id),
      unit_id BIGINT REFERENCES units(id),relationship_type TEXT,start_date DATE,end_date DATE,is_primary_payer BOOLEAN);
-   CREATE TABLE audit_logs(context JSONB,actor_user_id BIGINT,actor_name_snapshot TEXT,actor_role_snapshot TEXT,entity_name TEXT,entity_id BIGINT,action TEXT,old_values JSONB,new_values JSONB,remarks TEXT);`);
+   CREATE TABLE audit_logs(id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,context JSONB,actor_user_id BIGINT,actor_name_snapshot TEXT,actor_role_snapshot TEXT,entity_name TEXT,entity_id BIGINT,action TEXT,old_values JSONB,new_values JSONB,remarks TEXT);`);
   await setup.query((await readFile(new URL('../../database/migrations/039_registration_email_otp.sql',import.meta.url),'utf8')).replaceAll('public.',''));
   await setup.query((await readFile(new URL('../../database/migrations/048_login_verification.sql',import.meta.url),'utf8')).replaceAll('public.',''));
   const hash=await bcrypt.hash('LegacyAdmin7!xy',4);
@@ -52,7 +52,10 @@ test('email-first signup, durable limits, one-time verification and separate app
   nodemailer.createTransport=()=>({async sendMail(message){if(failMail)throw new Error('Simulated delivery failure');mail.push(message);}});
   async function scoped(){const client=await fixtures.connect();assert.equal((await client.query('SELECT current_schema() AS schema')).rows[0].schema,schema);return client;}
   pool.query=async(sql,values)=>{const c=await scoped();try{return await c.query(sql,values);}finally{c.release();}};
-  pool.connect=async()=>{const c=await scoped();return{query(sql,values){if(failNotifications&&sql.includes('INSERT INTO user_notifications'))throw Object.assign(new Error('Simulated notification failure'),{status:503});return c.query(sql,values);},release(){c.release();}};};
+  pool.connect=async()=>{const c=await scoped();return{query(sql,values){
+   if(failNotifications&&sql.includes('INSERT INTO user_notifications'))throw Object.assign(new Error('Simulated notification failure'),{status:503});
+   if(failAssignment&&sql.includes('INSERT INTO unit_assignments'))throw Object.assign(new Error('Simulated assignment failure'),{status:503});
+   return c.query(sql,values);},release(){c.release();}};};
   const app=express();app.use(express.json());app.use('/api/auth',authRoutes);app.use('/api/users',userRoutes);
   app.use('/api/registration-requests',residentRegistrationRoutes);app.use(errorHandler);
   server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
@@ -103,10 +106,11 @@ test('email-first signup, durable limits, one-time verification and separate app
    const forgedPendingSession=jwt.sign({id:saved.data.user.id,authVersion:0},process.env.JWT_SECRET);
    assert.equal((await request('auth/me',undefined,forgedPendingSession)).status,401);
    assert.equal((await request('auth/forgot-password',{email})).status,403);
-   assert.equal((await request(`users/${saved.data.user.id}`,{approvalStatus:'APPROVED'},adminToken,'PATCH')).status,400);
+   assert.equal((await request(`users/${saved.data.user.id}`,{approvalStatus:'APPROVED'},adminToken,'PATCH')).status,403);
    const decision={unitId:11,relationshipType:'TENANT',effectiveDate:'2026-01-01'};
    const approve=(body)=>request(`registration-requests/${signup.id}/approve`,body,adminToken);
    assert.equal((await approve({...decision,unitId:999})).status,409);
+   failAssignment=true;assert.equal((await approve(decision)).status,503);failAssignment=false;
    assert.equal((await setup.query('SELECT approval_status FROM users WHERE id=$1',[signup.userId])).rows[0].approval_status,'PENDING');
    const reviewed=await Promise.all([approve(decision),approve(decision)]);
    assert.deepEqual(reviewed.map(item=>item.status).sort(),[200,409]);

@@ -43,7 +43,7 @@ const deleteUnitSchema = z.object({
 
 router.use(requireAuth);
 
-router.get("/", allowRoles("ADMIN", "COLLECTOR", "RESIDENT"), async (req, res, next) => {
+router.get("/", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR", "RESIDENT"), async (req, res, next) => {
   try {
     const params = [];
     let where = "";
@@ -66,7 +66,7 @@ router.get("/", allowRoles("ADMIN", "COLLECTOR", "RESIDENT"), async (req, res, n
   }
 });
 
-router.get("/:id", allowRoles("ADMIN", "COLLECTOR", "RESIDENT"), requireId, async (req, res, next) => {
+router.get("/:id", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR", "RESIDENT"), requireId, async (req, res, next) => {
   try {
     const params = [req.resourceId];
     let accessClause = "";
@@ -90,7 +90,7 @@ router.get("/:id", allowRoles("ADMIN", "COLLECTOR", "RESIDENT"), requireId, asyn
   }
 });
 
-router.post("/", allowRoles("ADMIN"), validateBody(createUnitSchema), async (req, res, next) => {
+router.post("/", allowRoles("SUPER_ADMIN"), validateBody(createUnitSchema), async (req, res, next) => {
   let client;
   try {
     client = await pool.connect();
@@ -121,7 +121,7 @@ router.post("/", allowRoles("ADMIN"), validateBody(createUnitSchema), async (req
   } finally { client?.release(); }
 });
 
-router.patch("/soa-names", allowRoles("ADMIN"), validateBody(soaNamesSchema), async (req, res, next) => {
+router.patch("/soa-names", allowRoles("SUPER_ADMIN", "ADMIN"), validateBody(soaNamesSchema), async (req, res, next) => {
   let client;
   try {
     client = await pool.connect();
@@ -155,7 +155,7 @@ router.patch("/soa-names", allowRoles("ADMIN"), validateBody(soaNamesSchema), as
   } finally { client?.release(); }
 });
 
-router.patch("/:id", allowRoles("ADMIN"), requireId, validateBody(updateUnitSchema), async (req, res, next) => {
+router.patch("/:id", allowRoles("SUPER_ADMIN"), requireId, validateBody(updateUnitSchema), async (req, res, next) => {
   let client;
   try {
     client = await pool.connect();
@@ -211,7 +211,7 @@ router.patch("/:id", allowRoles("ADMIN"), requireId, validateBody(updateUnitSche
   } finally { client?.release(); }
 });
 
-router.patch("/:id/soa-name", allowRoles("ADMIN"), requireId, validateBody(soaNameSchema), async (req, res, next) => {
+router.patch("/:id/soa-name", allowRoles("SUPER_ADMIN", "ADMIN"), requireId, validateBody(soaNameSchema), async (req, res, next) => {
   let client;
   try {
     client = await pool.connect();
@@ -240,7 +240,7 @@ router.patch("/:id/soa-name", allowRoles("ADMIN"), requireId, validateBody(soaNa
   } finally { client?.release(); }
 });
 
-router.delete("/:id", allowRoles("ADMIN"), requireId, validateBody(deleteUnitSchema), async (req, res, next) => {
+router.delete("/:id", allowRoles("SUPER_ADMIN"), requireId, validateBody(deleteUnitSchema), async (req, res, next) => {
   let client;
   try {
     client = await pool.connect();

@@ -72,7 +72,7 @@ function dateOnly(value) {
   return value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
 }
 
-router.use(requireAuth, allowRoles("ADMIN", "COLLECTOR", "RESIDENT"));
+router.use(requireAuth, allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR", "RESIDENT"));
 
 router.get("/", async (req, res, next) => {
   try {
@@ -88,7 +88,7 @@ router.get("/", async (req, res, next) => {
       params.push(periodId);
       conditions.push(`b.billing_period_id = $${params.length}`);
     }
-    if (req.user.role === "ADMIN" || req.user.role === "RESIDENT") {
+    if (req.user.role !== "COLLECTOR") {
       conditions.push("p.status IN ('FORWARDED', 'CLOSED')");
     }
     if (req.user.role === "RESIDENT") {
@@ -110,7 +110,7 @@ router.get("/:id", requireId, async (req, res, next) => {
     await applyDueLatePenalties(pool, req.resourceId);
     const params = [req.resourceId];
     const conditions = ["b.id = $1"];
-    if (req.user.role === "ADMIN" || req.user.role === "RESIDENT") conditions.push("p.status IN ('FORWARDED', 'CLOSED')");
+    if (req.user.role !== "COLLECTOR") conditions.push("p.status IN ('FORWARDED', 'CLOSED')");
     if (req.user.role === "RESIDENT") {
       conditions.push("b.published_at IS NOT NULL");
       params.push(req.user.id);

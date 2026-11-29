@@ -30,6 +30,19 @@ import NotificationCenter from './NotificationCenter'
 import OfflineNotice from './OfflineNotice'
 
 const navigationByRole = {
+  SUPER_ADMIN: {
+    view: [
+      { label: 'Dashboard', to: '/super-admin', end: true, icon: LayoutDashboard },
+      { label: 'Financial Reports', to: '/super-admin/reports', icon: FolderKanban },
+      { label: 'Water Analytics', to: '/super-admin/analytics', icon: BarChart3 },
+      { label: 'Activity Log', to: '/super-admin/activity-log', icon: ScrollText },
+      { label: 'Notifications', to: '/notifications', icon: Bell },
+    ],
+    manage: [
+      { label: 'User Management', to: '/super-admin/users', icon: Users },
+      { label: 'Unit Management', to: '/super-admin/units', icon: Settings2 },
+    ],
+  },
   ADMIN: {
     view: [
       { label: 'Dashboard', to: '/admin', end: true, icon: LayoutDashboard },
@@ -39,12 +52,9 @@ const navigationByRole = {
       { label: 'Water Analytics', to: '/admin/analytics', icon: BarChart3 },
       { label: 'Financial Reports', to: '/admin/reports', icon: FolderKanban },
       { label: 'Billing Errors', to: '/admin/billing-errors', icon: CircleAlert },
-      { label: 'Activity Log', to: '/admin/audit-logs', icon: ScrollText },
     ],
     manage: [
-      { label: 'User Management', to: '/admin/users', icon: Users },
       { label: 'Registration Requests', to: '/admin/registration-requests', icon: Users },
-      { label: 'Unit Management', to: '/admin/units/manage', icon: Settings2 },
       { label: 'SOA Template', to: '/admin/soa-template', icon: BookOpen },
       { label: 'Notifications', to: '/notifications', icon: Bell },
     ],
@@ -86,6 +96,7 @@ function displayName(value) {
 
 function roleLabel(role) {
   return {
+    SUPER_ADMIN: 'Super Admin',
     ADMIN: 'Admin',
     COLLECTOR: 'Billing Associate',
     RESIDENT: 'Resident',
@@ -166,7 +177,7 @@ export default function DashboardLayout({ title, description, className = '', ch
   const signOutDialogRef = useRef(null)
   const pageContentRef = useRef(null)
   const sections = navigationByRole[user.role] || navigationByRole.RESIDENT
-  const usesGreenSidebar = user.role === 'ADMIN' || user.role === 'RESIDENT' || user.role === 'COLLECTOR'
+  const usesGreenSidebar = ['SUPER_ADMIN', 'ADMIN', 'RESIDENT', 'COLLECTOR'].includes(user.role)
   const usesResidentMobileNavigation = user.role === 'RESIDENT'
 
   useLayoutEffect(() => {
@@ -228,6 +239,7 @@ export default function DashboardLayout({ title, description, className = '', ch
   }
 
   const portalLabel = {
+    SUPER_ADMIN: 'Super Admin Portal',
     ADMIN: 'Admin Portal',
     COLLECTOR: 'Billing Associate Portal',
     RESIDENT: 'Resident Portal',

@@ -140,7 +140,7 @@ function addCombinedReport(sheet,report) {
     printTitlesRow:`${header}:${header}`,printArea:`A1:I${sheet.rowCount}`};
 }
 
-router.use(requireAuth, allowRoles('ADMIN', 'COLLECTOR'));
+router.use(requireAuth, allowRoles('SUPER_ADMIN', 'ADMIN', 'COLLECTOR'));
 router.use(async (req, res, next) => {
   try { await applyDueLatePenalties(pool); next(); } catch (error) { next(error); }
 });

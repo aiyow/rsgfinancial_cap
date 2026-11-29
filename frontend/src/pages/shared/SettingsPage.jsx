@@ -6,7 +6,7 @@ import useAuth from '../../hooks/useAuth'
 
 export default function SettingsPage() {
   const { user } = useAuth()
-  const isStaff = ['ADMIN', 'COLLECTOR'].includes(user.role)
+  const isStaff = ['SUPER_ADMIN', 'ADMIN', 'COLLECTOR'].includes(user.role)
   const [compactSidebar, setCompactSidebar] = useState(() => localStorage.getItem('rsg_sidebar_collapsed') === 'true')
 
   function updateSidebarPreference(event) {

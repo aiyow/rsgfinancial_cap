@@ -5,9 +5,11 @@ import { allowRoles, requireAuth } from "../middleware/authMiddleware.js";
 import { requireId, validateBody } from "../middleware/validate.js";
 import { writeAuditLog } from "../services/audit.js";
 import { lockAccountRows } from "../services/accounts.js";
+import { isBillingDate } from "../services/billing.js";
+import { manilaTodaySql } from "../services/residentAccess.js";
 
 const router = express.Router();
-const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD format.");
+const dateSchema = z.string().refine(isBillingDate, "Use a valid YYYY-MM-DD date.");
 const assignmentSelect = `
   SELECT a.id, a.unit_id AS "unitId", a.user_id AS "userId",
     a.relationship_type AS "relationshipType",
@@ -46,11 +48,11 @@ async function findAssignment(id, client = pool) {
 }
 
 async function ensureAssignableResident(client, userId) {
-  const result = await client.query('SELECT role,is_active FROM users WHERE id=$1 FOR NO KEY UPDATE', [userId]);
+  const result = await client.query('SELECT role,is_active,approval_status FROM users WHERE id=$1 FOR NO KEY UPDATE', [userId]);
   const user = result.rows[0];
   if (!user) throw Object.assign(new Error('Resident user not found.'), { status: 404 });
-  if (user.role !== 'RESIDENT' || !user.is_active) {
-    throw Object.assign(new Error('Only active Resident accounts can be assigned to units.'), { status: 409 });
+  if (user.role !== 'RESIDENT' || !user.is_active || user.approval_status !== 'APPROVED') {
+    throw Object.assign(new Error('Only active, approved Resident accounts can be assigned to units.'), { status: 409 });
   }
 }
 
@@ -69,7 +71,7 @@ async function lockAssignmentChange(client, id, newUserId) {
 
 router.use(requireAuth);
 
-router.get("/", allowRoles("ADMIN", "COLLECTOR", "RESIDENT"), async (req, res, next) => {
+router.get("/", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR", "RESIDENT"), async (req, res, next) => {
   try {
     const params = [];
     let where = "";
@@ -87,7 +89,7 @@ router.get("/", allowRoles("ADMIN", "COLLECTOR", "RESIDENT"), async (req, res, n
   }
 });
 
-router.get("/:id", allowRoles("ADMIN", "COLLECTOR", "RESIDENT"), requireId, async (req, res, next) => {
+router.get("/:id", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR", "RESIDENT"), requireId, async (req, res, next) => {
   try {
     const params = [req.resourceId];
     const scope = req.user.role === "RESIDENT" ? "AND a.user_id = $2" : "";
@@ -103,7 +105,7 @@ router.get("/:id", allowRoles("ADMIN", "COLLECTOR", "RESIDENT"), requireId, asyn
   }
 });
 
-router.post("/", allowRoles("ADMIN"), validateBody(createAssignmentSchema), async (req, res, next) => {
+router.post("/", allowRoles("SUPER_ADMIN"), validateBody(createAssignmentSchema), async (req, res, next) => {
   let client;
   try {
     const { unitId, userId, relationshipType, isPrimaryPayer, startDate, endDate } = req.validatedBody;
@@ -113,7 +115,7 @@ router.post("/", allowRoles("ADMIN"), validateBody(createAssignmentSchema), asyn
     const result = await client.query(
       `INSERT INTO unit_assignments
         (unit_id, user_id, relationship_type, is_primary_payer, start_date, end_date)
-       VALUES ($1, $2, $3, $4, COALESCE($5::date, CURRENT_DATE), $6)
+       VALUES ($1, $2, $3, $4, COALESCE($5::date, ${manilaTodaySql}), $6)
        RETURNING id`,
       [unitId, userId, relationshipType, isPrimaryPayer, startDate || null, endDate]
     );
@@ -125,6 +127,7 @@ router.post("/", allowRoles("ADMIN"), validateBody(createAssignmentSchema), asyn
       entityId: assignment.id,
       action: "CREATE",
       newValues: assignment,
+      accessAlert: 'Unit assignment created',
     });
     await client.query("COMMIT");
     return res.status(201).json({ message: "Unit assignment created.", assignment });
@@ -136,7 +139,7 @@ router.post("/", allowRoles("ADMIN"), validateBody(createAssignmentSchema), asyn
   }
 });
 
-router.patch("/:id", allowRoles("ADMIN"), requireId, validateBody(updateAssignmentSchema), async (req, res, next) => {
+router.patch("/:id", allowRoles("SUPER_ADMIN"), requireId, validateBody(updateAssignmentSchema), async (req, res, next) => {
   let client;
   try {
     client = await pool.connect();
@@ -180,6 +183,7 @@ router.patch("/:id", allowRoles("ADMIN"), requireId, validateBody(updateAssignme
       action: "UPDATE",
       oldValues: before,
       newValues: assignment,
+      accessAlert: 'Unit assignment changed',
     });
     await client.query("COMMIT");
     return res.json({ message: "Unit assignment updated.", assignment });
@@ -191,7 +195,7 @@ router.patch("/:id", allowRoles("ADMIN"), requireId, validateBody(updateAssignme
   }
 });
 
-router.delete("/:id", allowRoles("ADMIN"), requireId, async (req, res, next) => {
+router.delete("/:id", allowRoles("SUPER_ADMIN"), requireId, async (req, res, next) => {
   let client;
   try {
     client = await pool.connect();
@@ -200,13 +204,13 @@ router.delete("/:id", allowRoles("ADMIN"), requireId, async (req, res, next) => 
     // Ending an assignment remains permitted regardless of unpaid balances.
     const result = await client.query(
       `UPDATE unit_assignments
-       SET end_date = COALESCE(end_date, GREATEST(CURRENT_DATE, start_date))
+       SET end_date = COALESCE(end_date, GREATEST(${manilaTodaySql}, start_date))
        WHERE id = $1 RETURNING id`,
       [req.resourceId]
     );
     const assignment = await findAssignment(result.rows[0].id, client);
     await writeAuditLog({ client, actorUserId: req.user.id, entityName: 'UNIT_ASSIGNMENT',
-      entityId: assignment.id, action: 'END', oldValues: before, newValues: assignment });
+      entityId: assignment.id, action: 'END', oldValues: before, newValues: assignment, accessAlert: 'Unit assignment ended' });
     await client.query('COMMIT');
     return res.json({ message: 'Unit assignment ended.', assignment });
   } catch (error) {

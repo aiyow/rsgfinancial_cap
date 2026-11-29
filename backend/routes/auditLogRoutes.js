@@ -6,10 +6,10 @@ import { presentAudit, recoverAuditIdentities } from '../services/audit.js';
 import { isBillingDate } from "../services/billing.js";
 
 const router = express.Router();
-router.use(requireAuth, allowRoles('ADMIN'));
+router.use(requireAuth, allowRoles('SUPER_ADMIN'));
 const actorRole = "COALESCE(a.actor_role_snapshot, usr.role, CASE WHEN a.context->>'origin'='SYSTEM' OR (a.actor_user_id IS NULL AND a.action='ASSOCIATION_PENALTY_RECALCULATED') THEN 'SYSTEM' ELSE 'UNKNOWN' END)";
 const actorName = "COALESCE(a.actor_name_snapshot, usr.full_name, CASE WHEN " + actorRole + "='SYSTEM' THEN 'System' ELSE 'Unknown actor' END)";
-const userActivity = "COALESCE(a.context->>'origin','USER')<>'SYSTEM' AND " + actorRole + " IN ('ADMIN','COLLECTOR','RESIDENT')";
+const userActivity = "COALESCE(a.context->>'origin','USER')<>'SYSTEM' AND " + actorRole + " IN ('SUPER_ADMIN','ADMIN','COLLECTOR','RESIDENT')";
 const select = 'SELECT \'AUDIT_LOG\' AS source, a.id, a.created_at AS "createdAt", a.entity_name AS "entityName", a.entity_id AS "entityId", a.action, a.remarks, a.old_values AS "oldValues", a.new_values AS "newValues", a.context, a.actor_user_id AS "actorUserId", ' + actorName + ' AS "actorName", ' + actorRole + ' AS "actorRole" FROM audit_logs a LEFT JOIN users usr ON usr.id=a.actor_user_id';
 const identitySearch = alias => "concat_ws(' '," + [
   ...['label', 'unitNumber', 'paymentReference', 'fullName', 'periodStart', 'periodEnd', 'periodMonth', 'email', 'category'].map(key => `${alias}.context->'target'->>'${key}'`),
@@ -24,6 +24,11 @@ router.get('/', async (req, res, next) => {
     if ((from && !isBillingDate(from)) || (to && !isBillingDate(to)) || (from && to && from > to)) return res.status(400).json({ message: 'Choose a valid date range.' });
     const values = [], conditions = [userActivity];
     const bind = value => { values.push(value); return '$' + values.length; };
+    if (req.query.entry) {
+      const entry = String(req.query.entry);
+      if (!/^[1-9]\d{0,17}$/.test(entry)) return res.status(400).json({ message: 'Choose a valid activity entry.' });
+      conditions.push('a.id=' + bind(entry));
+    }
     if (req.query.entity) conditions.push('a.entity_name=' + bind(String(req.query.entity).trim().toUpperCase()));
     if (req.query.action) {
       const action = String(req.query.action).trim().toUpperCase();
@@ -35,7 +40,7 @@ router.get('/', async (req, res, next) => {
     }
     if (req.query.actorRole) {
       const role = String(req.query.actorRole).toUpperCase();
-      if (!['ADMIN', 'COLLECTOR', 'RESIDENT'].includes(role)) return res.status(400).json({ message: 'Choose a valid user role.' });
+      if (!['SUPER_ADMIN', 'ADMIN', 'COLLECTOR', 'RESIDENT'].includes(role)) return res.status(400).json({ message: 'Choose a valid user role.' });
       conditions.push(actorRole + '=' + bind(role));
     }
     if (req.query.actorId) {
@@ -59,6 +64,7 @@ router.get('/', async (req, res, next) => {
     const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : '';
     const source = ' FROM audit_logs a LEFT JOIN users usr ON usr.id=a.actor_user_id';
     const summary = (await pool.query('SELECT COUNT(*)::int AS total,' +
+      "COUNT(*) FILTER(WHERE " + actorRole + "='SUPER_ADMIN')::int AS super_admin," +
       "COUNT(*) FILTER(WHERE " + actorRole + "='ADMIN')::int AS admin," +
       "COUNT(*) FILTER(WHERE " + actorRole + "='COLLECTOR')::int AS collector," +
       "COUNT(*) FILTER(WHERE " + actorRole + "='RESIDENT')::int AS resident" + source + where, values)).rows[0];

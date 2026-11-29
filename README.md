@@ -19,6 +19,12 @@ Apply the sign-in migration to an existing database before releasing the updated
 
 Back up the database and run `npm run accounts:migrate-registration-requests` from `backend` before releasing the matching backend and frontend. The migration brings pending Resident accounts into **Admin → Registration Requests**. Admin checks the resident's occupancy record and supplies the verified unit, relationship, and effective date. Tenants can access eligible water statements for usage periods within their tenancy. Staff handle partial periods through the condo office.
 
+### Super Admin portal
+
+On an existing database, apply the registration migration first, then run `npm run accounts:migrate-super-admin` from `backend`. Set `SUPER_ADMIN_NAME`, `SUPER_ADMIN_EMAIL`, and `SUPER_ADMIN_PASSWORD` in the provisioning environment and run `npm run accounts:provision-super-admin`. Use a named account with its own email address. Remove the provisioning password from the environment after creation. Verify sign-in and delivery of the email code in staging before releasing both portal builds.
+
+Open **Super Admin → User Management**, **Unit Management**, or **Activity Log** for access administration. The portal also includes Dashboard, Notifications, Financial Reports, and Water Analytics. Admin continues to review resident registrations and handle billing. Existing Admin accounts keep their roles.
+
 Sign-in codes use the existing `SMTP_*` settings. Confirm that email delivery works and that enabled accounts can access their registered inboxes before rollout. Sign in with a test account in a new browser, verify the emailed code, and select **Trust this device for 15 days**. Sign out and sign back in with the same browser, then repeat in a separate browser to check that it receives its own code.
 
 If an Admin account still uses a placeholder address, temporarily set `LOGIN_OTP_RECOVERY_ADMIN_EMAIL` to that exact address and reload the backend. Sign in with the Admin password, then open **Settings** to verify a replacement email. The replacement address requires sign-in verification automatically. Clear the recovery setting when finished.

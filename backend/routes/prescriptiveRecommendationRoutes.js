@@ -130,7 +130,7 @@ router.patch("/:id/view", allowRoles("RESIDENT"), requireId, async (req, res, ne
   } finally { client?.release(); }
 });
 
-router.get("/", allowRoles("ADMIN", "COLLECTOR"), async (req, res, next) => {
+router.get("/", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), async (req, res, next) => {
   try {
     const requestedStatus = String(req.query.status || "ACTIVE").trim().toUpperCase();
     const requestedPriority = String(req.query.priority || "ALL").trim().toUpperCase();
@@ -173,7 +173,7 @@ router.get("/", allowRoles("ADMIN", "COLLECTOR"), async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
-router.delete("/:id", allowRoles("ADMIN", "COLLECTOR"), requireId, async (req, res, next) => {
+router.delete("/:id", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), requireId, async (req, res, next) => {
   let client;
   try {
     client = await pool.connect();

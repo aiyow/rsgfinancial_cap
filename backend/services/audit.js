@@ -1,4 +1,5 @@
 import pool from '../config/db.js';
+import { createUserNotifications } from './notifications.js';
 
 // Central audit service. Use the numbered sections below to find related code.
 // Sections use region markers so they can be folded in the editor.
@@ -168,6 +169,12 @@ export function presentAudit(log, { detail = false } = {}) {
   if (publication && affectedCount > 0) counts[log.action === 'PUBLISHED' ? 'publishedCount' : 'unpublishedCount'] ??= affectedCount;
   const changes = auditSummaryChanges(oldValues, newValues);
   const result = { ...log, oldValues: undefined, newValues: undefined, remarks: sanitizeAudit(log.remarks), context: { version: context.version || 0, origin: context.origin, target, counts, changes: changes.slice(0, 3), changeCount: changes.length, affectedCount, affectedTargets } };
+  if (log.entityName === 'RESIDENT_REGISTRATION') {
+    result.registration = {
+      requestedUnitNumber: newValues?.requestedUnitNumber ?? oldValues?.requestedUnitNumber ?? null,
+      approvedUnitNumber: newValues?.approvedUnitNumber ?? null,
+    };
+  }
   if (detail) {
     result.oldValues = oldValues; result.newValues = newValues;
     result.context = { ...context, ...result.context, affectedRecords: affectedRecords.length ? affectedRecords : legacyIds.map(id => ({ entityName: 'UNIT_BILL', entityId: id })) };
@@ -273,6 +280,7 @@ export async function writeAuditLog({
   newValues = null,
   remarks = null,
   context = {},
+  accessAlert = null,
 }) {
   // Activity Log is reserved for changes initiated by an identified user.
   if (!actorUserId || context.origin === 'SYSTEM') return false;
@@ -281,7 +289,7 @@ export async function writeAuditLog({
   if (oldValues && newValues && ['UPDATE', 'UPDATE_PROFILE', 'EDIT_INVOICES', 'PAYMENT_REFERENCES_UPDATED', 'SOA_EDITED'].includes(action) && sameAuditValues(oldValues, newValues)) return false;
   const database = dbClient(client);
   context = await enrichAuditContext(database, { actorUserId, entityName, entityId, oldValues, newValues, context });
-  await database.query(
+  const result = await database.query(
     `INSERT INTO audit_logs
       (actor_user_id, actor_name_snapshot, actor_role_snapshot, entity_name, entity_id, action, old_values, new_values, remarks, context)
      VALUES (
@@ -289,7 +297,7 @@ export async function writeAuditLog({
        (SELECT full_name FROM users WHERE id = $1),
        (SELECT role FROM users WHERE id = $1),
        $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8::jsonb
-     )`,
+     )${accessAlert ? ' RETURNING id' : ''}`,
     [
       actorUserId,
       entityName,
@@ -301,6 +309,19 @@ export async function writeAuditLog({
       JSON.stringify(context),
     ],
   );
+  if (accessAlert) {
+    const entryId = result.rows[0].id;
+    const { rows: recipients } = await database.query(`SELECT id FROM users
+      WHERE role='SUPER_ADMIN' AND is_active=TRUE AND approval_status='APPROVED'`);
+    await createUserNotifications(database, recipients.map(user => ({
+      recipientUserId: user.id,
+      type: 'ACCESS_CONTROL',
+      title: accessAlert,
+      message: 'Open the Activity Log to review this change.',
+      href: `/super-admin/activity-log?entry=${entryId}`,
+      dedupeKey: `access-activity:${entryId}`,
+    })));
+  }
   return true;
 }
 
@@ -348,8 +369,10 @@ export const auditCoverage = {
   accountRoutes: { recorded: ['PATCH /profile', 'POST /email-change/verify'], excluded: ['POST /email-change'] },
   analyticsImportRoutes: { recorded: ['POST /', 'DELETE /:periodMonth', 'DELETE /'], excluded: ['POST /preview'] },
   analyticsRoutes: { recorded: ['POST /refresh-forecasts'] },
-  authRoutes: { recorded: ['POST /register', 'POST /reset-password', 'POST /change-password', 'GET /verify-email'], excluded: ['POST /login', 'POST /forgot-password', 'POST /verify-password-reset-otp', 'POST /resend-verification'] },
+  authRoutes: { recorded: ['POST /register', 'POST /reset-password', 'POST /change-password', 'GET /verify-email'], excluded: ['POST /forgot-password', 'POST /verify-password-reset-otp', 'POST /resend-verification'] },
+  loginRoutes: { excluded: ['POST /login', 'POST /login/verify', 'POST /login/resend'] },
   registrationRoutes: { excluded: ['POST /register/send-otp', 'POST /register/verify-otp'] },
+  residentRegistrationRoutes: { recorded: ['POST /:id/approve', 'POST /:id/reject'] },
   billingErrorRoutes: { recorded: ['POST /bills/:id', 'PATCH /:id/resolve'] },
   billingPeriodRoutes: { recorded: ['POST /', 'PATCH /:id', 'PUT /:id/readings', 'POST /:id/generate', 'POST /:id/reopen', 'POST /:id/forward', 'POST /:id/publish', 'POST /:id/unpublish', 'POST /:id/unpublish-selected', 'POST /:id/bills/:billId/unpublish', 'POST /:id/bills/:billId/email-deliveries/retry', 'POST /:id/bills/:billId/email-deliveries/resend', 'DELETE /:id'], excluded: ['POST /:id/readings/preview'] },
   billRoutes: { recorded: ['PATCH /:id/payment-references', 'PATCH /:id'] },

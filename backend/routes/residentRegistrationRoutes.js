@@ -90,6 +90,7 @@ function decide(status) {
         action: approved ? 'APPROVE' : 'REJECT', oldValues: request,
         newValues: { ...request, status, approvalStatus: status, isActive: approved, ...assignment },
         remarks: approved ? null : req.validatedBody.reason,
+        accessAlert: approved ? 'Resident registration approved' : 'Resident registration rejected',
       });
       await client.query('COMMIT');
       return res.json({ message: approved ? 'Registration approved and unit assigned.' : 'Registration rejected.' });

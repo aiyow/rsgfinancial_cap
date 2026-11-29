@@ -28,11 +28,13 @@ test('unit assignments preserve manual occupancy and audit failures roll back ch
         created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW(),
         CONSTRAINT unit_assignments_unique_assignment UNIQUE (unit_id,user_id,start_date)) ON COMMIT DROP;
       CREATE UNIQUE INDEX unit_assignments_active_user_unit_unique ON unit_assignments(unit_id,user_id) WHERE end_date IS NULL;
-      CREATE TEMP TABLE audit_logs (context JSONB,actor_user_id BIGINT, actor_name_snapshot TEXT, actor_role_snapshot TEXT,
+      CREATE TEMP TABLE audit_logs (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, context JSONB,actor_user_id BIGINT, actor_name_snapshot TEXT, actor_role_snapshot TEXT,
         entity_name TEXT, entity_id BIGINT, action TEXT, old_values JSONB, new_values JSONB, remarks TEXT) ON COMMIT DROP;
+      CREATE TEMP TABLE user_notifications (recipient_user_id BIGINT, notification_type TEXT, title TEXT, message TEXT,
+        href TEXT, dedupe_key TEXT, UNIQUE (recipient_user_id,dedupe_key)) ON COMMIT DROP;
       ALTER TABLE users ADD COLUMN approval_status TEXT DEFAULT 'APPROVED';
       INSERT INTO users(id,full_name,email,role,is_active) VALUES
-        (1,'Test Admin','admin@example.invalid','ADMIN',TRUE),
+        (1,'Test Admin','admin@example.invalid','SUPER_ADMIN',TRUE),
         (2,'Test Owner','owner@example.invalid','RESIDENT',TRUE),
         (3,'Test Tenant','tenant@example.invalid','RESIDENT',TRUE),
         (4,'Inactive Resident','inactive@example.invalid','RESIDENT',FALSE);

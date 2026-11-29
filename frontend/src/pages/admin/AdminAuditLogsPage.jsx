@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Activity, ClipboardList, LoaderCircle, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Users } from 'lucide-react'
 import DashboardLayout, { EmptyRow, Panel } from '../../components/DashboardLayout'
 import useAuth from '../../hooks/useAuth'
@@ -11,6 +12,8 @@ const initialFilters = { q: '', entity: '', action: '', actorRole: '', from: '',
 
 export default function AdminAuditLogsPage() {
   const { token } = useAuth()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const entry = searchParams.get('entry')
   const [filters, setFilters] = useState(initialFilters)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const feedRef = useRef(null)
@@ -30,13 +33,14 @@ export default function AdminAuditLogsPage() {
       try {
         const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
         for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value)
+        if (entry) params.set('entry', entry)
         const data = await apiRequest(`/api/audit-logs?${params}`, { token, signal: controller.signal })
         if (!controller.signal.aborted) setResult(data)
       } catch (requestError) { if (!controller.signal.aborted) setError(requestError.message) }
       finally { if (!controller.signal.aborted) setLoading(false) }
     }, 200)
     return () => { window.clearTimeout(timeout); controller.abort() }
-  }, [token, filters, page, pageSize, revision, invalidDates])
+  }, [token, filters, page, pageSize, revision, invalidDates, entry])
   function update(field, value) { setFilters(current => ({ ...current, [field]: value })); setPage(1); setFeedHeight(0) }
   function changePage(nextPage) {
     const rows = [...(feedRef.current?.querySelectorAll('.audit-entry') || [])]
@@ -48,8 +52,9 @@ export default function AdminAuditLogsPage() {
   const entities = [...new Set([...(result.filters?.entities || []), filters.entity])].filter(Boolean)
   const actions = [...new Set([...(result.filters?.actions || []), filters.action].map(action => action === 'DELETED' ? 'DELETE' : action))].filter(Boolean)
   return <DashboardLayout title="Activity log" className="audit-shell" description="Saved user changes with the affected record, action, and time."><div className="space-y-4">
-    <div className="grid grid-cols-2 gap-2 md:grid-cols-4" aria-label="Activity totals for selected filters">
+    <div className="grid grid-cols-2 gap-2 md:grid-cols-5" aria-label="Activity totals for selected filters">
       <AuditStatCard label="User changes" value={summary.total ?? 0} icon={Activity} accent="blue" />
+      <AuditStatCard label="Super Admin" value={summary.super_admin ?? 0} icon={ShieldCheck} accent="blue" />
       <AuditStatCard label="Admin" value={summary.admin ?? 0} icon={ShieldCheck} accent="yellow" />
       <AuditStatCard label="Billing Associate" value={summary.collector ?? 0} icon={ClipboardList} accent="green" />
       <AuditStatCard label="Resident" value={summary.resident ?? 0} icon={Users} accent="red" />
@@ -63,7 +68,7 @@ export default function AdminAuditLogsPage() {
       {filtersOpen && <div id="audit-filters" className="mt-3 grid gap-3 border-t border-emerald-100 pt-3 sm:grid-cols-2 xl:grid-cols-3">
         <Filter label="What changed?" value={filters.entity} onChange={value => update('entity', value)} options={entities} labels={entityLabels} />
         <Filter label="What happened?" value={filters.action} onChange={value => update('action', value)} options={actions} labels={actionLabels} />
-        <Filter label="Who made the change?" value={filters.actorRole} onChange={value => update('actorRole', value)} options={['ADMIN', 'COLLECTOR', 'RESIDENT']} labels={roleLabels} />
+        <Filter label="Who made the change?" value={filters.actorRole} onChange={value => update('actorRole', value)} options={['SUPER_ADMIN', 'ADMIN', 'COLLECTOR', 'RESIDENT']} labels={roleLabels} />
         <label className="text-xs font-bold text-slate-600">From date<input aria-label="From date" type="date" value={filters.from} onChange={event => update('from', event.target.value)} className={`${inputClass} mt-1.5`} /></label>
         <label className="text-xs font-bold text-slate-600">To date<input aria-label="To date" type="date" min={filters.from || undefined} value={filters.to} onChange={event => update('to', event.target.value)} className={`${inputClass} mt-1.5`} /></label>
         <div className="flex items-end"><button type="button" onClick={() => { setFilters(initialFilters); setPage(1); setFeedHeight(0) }} className={buttonClass}>Clear filters</button></div>
@@ -71,6 +76,7 @@ export default function AdminAuditLogsPage() {
       {invalidDates && <p role="alert" className="mt-3 text-sm text-rose-700">To date must be on or after From date.</p>}
     </section>
     <Panel className="audit-feed-panel" title="Activity feed" description="Each entry shows who made the change, what happened, and the affected record.">
+      {entry && <button type="button" className={`${buttonClass} mb-3`} onClick={() => { setPage(1); setSearchParams({}) }}>Show all activity</button>}
       {error && <div role="alert" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-rose-50 p-3 text-sm text-rose-800"><span>{error}</span><button type="button" onClick={() => setRevision(value => value + 1)} className={buttonClass}>Try again</button></div>}
       <div ref={feedRef} aria-busy={loading} className="relative" style={feedHeight ? { minHeight: feedHeight } : undefined}>
         {loading && !result.logs.length ? <p role="status" className="flex items-center gap-2 p-4 text-sm text-slate-500"><LoaderCircle size={18} className="animate-spin" />Loading activity…</p> : <div className="space-y-1">{!error && result.logs.map(log => <AuditEntry key={log.id} log={log} />)}</div>}
@@ -109,6 +115,13 @@ function AuditEntry({ log }) {
   const changeSummary = auditChangeSummary(log)
   return <article className="audit-entry flex min-h-16 min-w-0 items-center gap-2.5 overflow-hidden rounded-lg border border-emerald-100 bg-white px-3 py-2.5">
       <span className="grid size-7 shrink-0 place-items-center rounded-full bg-emerald-50 text-emerald-700"><Activity size={14} aria-hidden="true" /></span>
-      <span className="min-w-0 flex-1"><span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5"><span className="text-xs font-bold text-slate-950">{log.actorName}</span><span className="text-[10px] text-slate-500">{roleLabels[log.actorRole] || 'User'}</span><time dateTime={log.createdAt} className="ml-auto hidden text-[10px] text-slate-500 md:block">{auditTime(log.createdAt)}</time></span><span className="mt-0.5 block break-words text-xs leading-5 text-slate-700">{auditSummary(log)}</span>{changeSummary && <span className="mt-0.5 block break-words text-[11px] leading-5 text-slate-500">{changeSummary}</span>}<time dateTime={log.createdAt} className="mt-0.5 block text-[10px] text-slate-500 md:hidden">{auditTime(log.createdAt)}</time></span>
+      <span className="min-w-0 flex-1"><span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5"><span className="text-xs font-bold text-slate-950">{log.actorName}</span><span className="text-[10px] text-slate-500">{roleLabels[log.actorRole] || 'User'}</span><time dateTime={log.createdAt} className="ml-auto hidden text-[10px] text-slate-500 md:block">{auditTime(log.createdAt)}</time></span><span className="mt-0.5 block break-words text-xs leading-5 text-slate-700">{auditSummary(log)}</span>{changeSummary && <span className="mt-0.5 block break-words text-[11px] leading-5 text-slate-500">{changeSummary}</span>}
+        {log.registration && <span className="mt-1 block break-words text-xs text-slate-700">
+          {log.registration.requestedUnitNumber ? `Requested Unit ${log.registration.requestedUnitNumber}` : 'No unit requested'}
+          {log.registration.approvedUnitNumber && ` · Approved Unit ${log.registration.approvedUnitNumber}`}
+          {log.action === 'REJECT' && log.remarks && <span className="block">{log.remarks}</span>}
+        </span>}
+        <time dateTime={log.createdAt} className="mt-0.5 block text-[10px] text-slate-500 md:hidden">{auditTime(log.createdAt)}</time>
+      </span>
   </article>
 }

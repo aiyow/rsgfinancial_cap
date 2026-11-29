@@ -316,7 +316,7 @@ export default function AnalyticsPage() {
           </Panel>
           </div>
 
-          <Panel title="Predicted versus actual" description={`Visible to ${user.role === 'ADMIN' ? 'Admin' : 'Billing Associate'} staff only. WAPE avoids division problems for units with zero consumption.`}>
+          <Panel title="Predicted versus actual" description="WAPE avoids division problems for units with zero consumption.">
             {data?.diagnostics.length ? (
               <div className="max-h-[31rem] overflow-auto overscroll-contain rounded-xl border border-slate-200" aria-label="Predicted versus actual results">
                 <table className="w-full min-w-[640px] text-left text-sm">

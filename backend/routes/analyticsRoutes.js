@@ -39,7 +39,7 @@ router.use(requireAuth);
 
 // Forecasts are persisted so a dashboard load is fast. Staff can explicitly
 // rebuild them after a forecasting-model or historical-reading update.
-router.post("/refresh-forecasts", allowRoles("ADMIN", "COLLECTOR"), async (req, res, next) => {
+router.post("/refresh-forecasts", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), async (req, res, next) => {
   try {
     const result = await refreshAnalyticsForecasts(pool, { actorUserId: req.user.id });
     if (!result.periodCount) return res.status(400).json({ message: "There are no visible historical imports or forwarded/closed billing periods to refresh." });
@@ -106,7 +106,7 @@ router.get("/resident", allowRoles("RESIDENT"), async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
-router.get("/overview", allowRoles("ADMIN", "COLLECTOR"), async (req, res, next) => {
+router.get("/overview", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), async (req, res, next) => {
   try {
     const evaluationMonthResult = await pool.query(
       `SELECT MAX(f.forecast_for_month) AS "evaluationMonth"
@@ -238,12 +238,12 @@ router.get("/overview", allowRoles("ADMIN", "COLLECTOR"), async (req, res, next)
       chartSeries: [...chartRows.values()].sort((a, b) => a.month.localeCompare(b.month)),
       diagnostics,
       flaggedReadings: flaggedResult.rows,
-      ...(req.user.role === 'ADMIN' ? { adminWaterGuidance: await loadAdminWaterGuidance(pool, evaluationReadings.rows) } : {}),
+      ...(['SUPER_ADMIN', 'ADMIN'].includes(req.user.role) ? { adminWaterGuidance: await loadAdminWaterGuidance(pool, evaluationReadings.rows) } : {}),
     });
   } catch (error) { return next(error); }
 });
 
-router.get("/units/:id", allowRoles("ADMIN", "COLLECTOR"), requireId, async (req, res, next) => {
+router.get("/units/:id", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), requireId, async (req, res, next) => {
   try {
     const unitResult = await pool.query("SELECT id, unit_number AS \"unitNumber\" FROM units WHERE id = $1", [req.resourceId]);
     if (!unitResult.rows[0]) return res.status(404).json({ message: "Unit not found." });

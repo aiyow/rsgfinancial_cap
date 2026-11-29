@@ -116,7 +116,9 @@ function paymentAccess(req, params, conditions) {
     const viewer = `$${params.length}`;
     conditions.push(residentPaymentAccessSql(viewer));
     return viewer;
-  } else if (req.user.role === "COLLECTOR") conditions.push("ps.review_status = 'APPROVED'");
+  } else if (req.user.role === "COLLECTOR" || req.user.role === "SUPER_ADMIN") {
+    conditions.push("ps.review_status = 'APPROVED'");
+  }
 }
 
 function presentPayment({ ownerAccess, ...payment }) {
@@ -200,7 +202,7 @@ router.use("/bills/:id/preview", (req, res, next) => {
   return next();
 });
 
-router.use(requireAuth, allowRoles("ADMIN", "COLLECTOR", "RESIDENT"));
+router.use(requireAuth, allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR", "RESIDENT"));
 router.use(async (req, res, next) => {
   try {
     await timeReceiptPhase(res.locals.receiptOcrTiming, 'databaseMs', async () => {
@@ -475,7 +477,12 @@ router.get("/", async (req, res, next) => {
       conditions.push(`ps.review_status = $${params.length}`);
     }
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
-    const result = await pool.query(`${paymentSelect(viewer)} ${where} ORDER BY ps.submitted_at DESC`, params);
+    const select = req.user.role === 'SUPER_ADMIN'
+      ? `SELECT ps.id, ps.unit_id AS "unitId", ps.review_status AS "reviewStatus",
+          ps.verified_payment_date AS "verifiedPaymentDate", ps.reviewed_at AS "reviewedAt",
+          ps.submitted_at AS "submittedAt" FROM payment_submissions ps`
+      : paymentSelect(viewer);
+    const result = await pool.query(`${select} ${where} ORDER BY ps.submitted_at DESC`, params);
     return res.json({ payments: result.rows.map(presentPayment) });
   } catch (error) { return next(error); }
 });
@@ -550,10 +557,10 @@ async function deliverReceipt(req, res, next) {
   } catch (error) { return next(error); }
 }
 
-router.get('/:id/receipts/:imageId', requireId, deliverReceipt);
-router.get('/:id/receipt', requireId, deliverReceipt);
+router.get('/:id/receipts/:imageId', allowRoles('ADMIN', 'COLLECTOR', 'RESIDENT'), requireId, deliverReceipt);
+router.get('/:id/receipt', allowRoles('ADMIN', 'COLLECTOR', 'RESIDENT'), requireId, deliverReceipt);
 
-router.get("/:id", requireId, async (req, res, next) => {
+router.get("/:id", allowRoles('ADMIN', 'COLLECTOR', 'RESIDENT'), requireId, async (req, res, next) => {
   try {
     const params = [req.resourceId];
     const conditions = ["ps.id = $1"];

@@ -41,7 +41,7 @@ test('account deletion removes its submitted reports atomically and preserves ot
     const adminPassword = 'TestAdmin7!xy';
     const hash = await bcrypt.hash(adminPassword, 4);
     await query(`INSERT INTO users(id,full_name,email,password_hash,role,is_active,auth_version) VALUES
-      (1,'Deletion Admin','admin@example.invalid',$1,'ADMIN',TRUE,0),
+      (1,'Deletion Admin','admin@example.invalid',$1,'SUPER_ADMIN',TRUE,0),
       (2,'Deletion Target','target@example.invalid',$1,'RESIDENT',TRUE,0),
       (3,'Other Resident','other@example.invalid',$1,'RESIDENT',TRUE,0),
       (4,'Test Associate','associate@example.invalid',$1,'COLLECTOR',TRUE,0),
