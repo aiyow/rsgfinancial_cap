@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import DashboardLayout from '../../components/DashboardLayout'
-import { useAuth } from '../../context/AuthContext'
+import useAuth from '../../hooks/useAuth'
 import { apiRequest } from '../../services/api'
 
 const endpoint = '/api/registration-requests'
