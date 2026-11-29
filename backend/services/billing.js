@@ -5,7 +5,7 @@ import {
   chargePaymentsSql,
   allowedPaymentPurposes,
 } from './payments.js';
-import { currentAssignmentSql, tenantBill } from './residentAccess.js';
+import { assignmentBillAccessSql, tenantBill } from './residentAccess.js';
 
 // Billing service. Fold the region sections to navigate related code.
 // 1. Billing period rules
@@ -217,15 +217,18 @@ export const groupBy = "GROUP BY b.id, p.status, b.soa_template_snapshot, u.floo
 
 export async function decorateResidentBills(client, bills, user) {
   if (user.role !== 'RESIDENT' || !bills.length) return bills;
-  const { rows: assignments } = await client.query(`SELECT a.unit_id,a.relationship_type,u.full_name
+  const billIds = bills.map(bill => bill.id);
+  const { rows: assignments } = await client.query(`SELECT b.id AS bill_id,a.relationship_type,u.full_name
     FROM unit_assignments a JOIN users u ON u.id=a.user_id
-    WHERE a.user_id=$1 AND ${currentAssignmentSql('a')}`, [user.id]);
+    JOIN unit_bills b ON b.unit_id=a.unit_id
+    WHERE a.user_id=$1 AND b.id=ANY($2::bigint[]) AND b.published_at IS NOT NULL
+      AND ${assignmentBillAccessSql('a', 'b')}`, [user.id, billIds]);
   const { rows: payments } = await client.query(`SELECT DISTINCT target_unit_bill_id FROM payment_submissions
     WHERE submitted_by=$1 AND review_status='PENDING' AND payment_purpose='WATER'
-      AND target_unit_bill_id=ANY($2::bigint[])`, [user.id, bills.map(bill => bill.id)]);
+      AND target_unit_bill_id=ANY($2::bigint[])`, [user.id, billIds]);
   const pendingBillIds = new Set(payments.map(payment => String(payment.target_unit_bill_id)));
   return bills.flatMap((bill) => {
-    const matching = assignments.filter(row => String(row.unit_id) === String(bill.unitId));
+    const matching = assignments.filter(row => String(row.bill_id) === String(bill.id));
     if (!matching.length) return [];
     const purposes = allowedPaymentPurposes(matching.map(row => row.relationship_type));
     if (!purposes.includes('COMBINED')) return [tenantBill(bill, matching[0].full_name, pendingBillIds.has(String(bill.id)))];
