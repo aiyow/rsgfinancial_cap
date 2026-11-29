@@ -9,11 +9,16 @@ const browser = await chromium.launch({ channel:'chrome',headless:true })
 const context = await browser.newContext({ viewport:{width:1366,height:900} })
 const page = await context.newPage()
 const errors=[];page.on('pageerror',error=>errors.push(error.message))
+const units = Array.from({ length: 8 }, (_, index) => ({ id: String(10 + index), unitNumber: String(305 + index) }))
+const notice = { version: 'fixture-version', sections: [{ heading:'Purpose', text:'Verify registration.' }] }
+const proof = { name:'test.png', mimeType:'image/png', buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7XkAAAAASUVORK5CYII=', 'base64') }
 let state
 function reset(mode='normal'){state={mode,requests:[],sent:0,verified:false,completed:0}}
 const json=(route,data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)})
 await context.route('**/api/**',async route=>{
- const req=route.request(),path=new URL(req.url()).pathname,body=req.postDataJSON()
+ const req=route.request(),path=new URL(req.url()).pathname
+ if(path==='/api/auth/register/privacy-notice')return json(route,{notice})
+ const body=path==='/api/auth/register' ? req.postData() : req.postDataJSON()
  state.requests.push({path,body})
  if(path==='/api/auth/register/send-otp'){
   assert.equal('password' in body,false);assert.equal('firstName' in body,false)
@@ -24,24 +29,49 @@ await context.route('**/api/**',async route=>{
  }
  if(path==='/api/auth/register/verify-otp'){
   if(body.otp!=='012345')return json(route,{message:'Incorrect code. 4 attempts remaining.'},400)
-  state.verified=true;return json(route,{registrationToken:'t'.repeat(43),expiresAt:new Date(Date.now()+(state.mode==='expired'? -1000:600000)).toISOString(),units:[{id:'10',unitNumber:'305'}]})
+  state.verified=true;return json(route,{registrationToken:'t'.repeat(43),expiresAt:new Date(Date.now()+(state.mode==='expired'? -1000:600000)).toISOString(),units})
  }
  if(path==='/api/auth/register'){
-  assert.equal(state.verified,true);assert.equal(body.registrationToken,'t'.repeat(43));assert.equal(body.email,'resident@example.invalid');assert.equal(body.requestedUnitId,10)
+  assert.equal(state.verified,true)
+  const field = name => body.match(new RegExp('name="' + name + '"\\r\\n\\r\\n([^\\r\\n]*)'))?.[1]
+  assert.equal(field('registrationToken'),'t'.repeat(43));assert.equal(field('email'),'resident@example.invalid');assert.equal(field('requestedUnitId'),'10')
+  assert.equal(field('proofType'),'ID');assert.equal(field('privacyAcknowledged'),'true');assert.equal(field('privacyNoticeVersion'),notice.version)
+  assert.match(body,/name="proof"; filename="test.png"/)
   if(state.mode==='stale-grant')return json(route,{message:'Verify your email before creating an account. Your verification may have expired.'},403)
-  state.completed++;return json(route,{user:{email:body.email,approvalStatus:'PENDING',emailVerified:true}},201)
+  state.completed++;return json(route,{user:{email:field('email'),approvalStatus:'PENDING',emailVerified:true}},201)
  }
  throw new Error(`Unexpected API call ${path}`)
 })
 async function load(){await page.evaluate(()=>{try{sessionStorage.removeItem('condo_registration_verification')}catch{}});await page.goto(process.env.FRONTEND_URL||'http://localhost:5173/register');await page.getByLabel('Email address',{exact:true}).waitFor()}
 async function send(){await page.getByLabel('Email address',{exact:true}).fill('Resident@Example.Invalid');await page.getByRole('button',{name:'Send verification code',exact:true}).click();await page.getByLabel('Verification code',{exact:true}).waitFor()}
 async function verify(){await page.getByLabel('Verification code',{exact:true}).fill('012345');await page.getByRole('button',{name:'Verify email',exact:true}).click();await page.getByLabel('First name',{exact:true}).waitFor()}
-async function fillDetails(){await page.getByLabel('First name',{exact:true}).fill('Jane');await page.getByLabel('Last name',{exact:true}).fill('Doe');await page.getByLabel('MI (optional)',{exact:true}).fill('JP.');await page.getByLabel('Requested unit',{exact:true}).selectOption('10');await page.getByLabel('Password',{exact:true}).fill('StrongPass7!xy');await page.getByLabel('Confirm password',{exact:true}).fill('StrongPass7!xy')}
+async function fillDetails(){
+ await page.getByLabel('First name',{exact:true}).fill('Jane');await page.getByLabel('Last name',{exact:true}).fill('Doe');await page.getByLabel('MI (optional)',{exact:true}).fill('JP.');await page.getByRole('combobox',{name:'Requested unit'}).click();await page.getByRole('option',{name:'Unit 305',exact:true}).click();await page.getByLabel('Password',{exact:true}).fill('StrongPass7!xy');await page.getByLabel('Confirm password',{exact:true}).fill('StrongPass7!xy')
+ await page.getByLabel('Proof type').selectOption('ID');await page.getByLabel('Proof file').setInputFiles(proof)
+ const checkbox = page.getByRole('checkbox',{name:'I have read the Data Privacy Notice'})
+ assert.equal(await checkbox.isChecked(),false)
+ assert.equal(await page.getByRole('button',{name:'Create account',exact:true}).isDisabled(),true)
+ await checkbox.check()
+}
 try{
  reset();await load();assert.equal(await page.getByLabel('Password',{exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Create account',exact:true}).count(),0)
+ assert.equal(await page.getByRole('link',{name:'Data Privacy Notice',exact:true}).count(),0)
  await page.screenshot({path:`${output}/email-desktop.png`});await send();assert.equal(state.completed,0);assert.equal(await page.getByRole('button',{name:/Resend in/}).isDisabled(),true)
  await page.getByLabel('Verification code',{exact:true}).fill('111111');await page.getByRole('button',{name:'Verify email',exact:true}).click();await page.getByRole('alert').filter({hasText:'Incorrect code.'}).waitFor();assert.equal(await page.getByLabel('First name',{exact:true}).count(),0)
- await page.screenshot({path:`${output}/otp-desktop.png`});await verify();assert.equal(state.completed,0);await fillDetails()
+ await page.screenshot({path:`${output}/otp-desktop.png`});await verify();assert.equal(state.completed,0)
+ await page.getByRole('link',{name:'Data Privacy Notice',exact:true}).click();await page.getByText('Verify registration.',{exact:true}).waitFor()
+ await page.getByRole('dialog',{name:'Data Privacy Notice'}).getByRole('button',{name:'Close'}).click()
+ assert.equal(await page.getByRole('checkbox',{name:'I have read the Data Privacy Notice'}).isChecked(),false)
+ const picker = page.getByRole('combobox', { name: 'Requested unit' })
+ await picker.press('ArrowDown')
+ const list = page.getByRole('listbox', { name: 'Requested unit' })
+ assert.equal(await list.evaluate(el => el.clientHeight / el.firstElementChild.offsetHeight), 5)
+ assert.equal(await list.getByRole('option').count(), units.length)
+ await picker.press('End')
+ await picker.press('Enter')
+ assert.equal(await picker.innerText(), 'Unit 312')
+ assert.equal(await list.count(), 0)
+ await fillDetails()
  assert.equal(await page.getByLabel('First name',{exact:true}).getAttribute('maxlength'),'100');assert.equal(await page.getByLabel('Last name',{exact:true}).getAttribute('maxlength'),'100')
  await page.screenshot({path:`${output}/details-desktop.png`});await page.getByRole('button',{name:'Create account',exact:true}).click();await page.getByRole('heading',{name:'Account awaiting approval'}).waitFor();assert.equal(state.completed,1);assert.equal(await page.getByRole('link',{name:'Verify by email'}).count(),0)
  console.log('PASS email-first signup, OTP errors/cooldown, name/password form and Admin-approval confirmation')

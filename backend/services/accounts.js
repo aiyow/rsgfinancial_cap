@@ -72,11 +72,15 @@ export function registrationOtpMatches(challenge, email, otp) {
 }
 export const lockRegistrationEmail = (client, email) => client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ['registration:'+email]);
 
+export async function requireRegistrationGrant(database, email, token, lock = false) {
+  const result = await database.query(`SELECT email FROM registration_challenges
+    WHERE email=$1 AND verified_token_hash=$2 AND expires_at>clock_timestamp()${lock ? ' FOR UPDATE' : ''}`, [email, registrationHash('grant', email, token)]);
+  if (!result.rowCount) throw Object.assign(new Error('Verify your email before creating an account. Your verification may have expired.'), { status: 403 });
+}
+
 export async function consumeRegistrationGrant(client, email, token) {
   await lockRegistrationEmail(client, email);
-  const result = await client.query(`SELECT email FROM registration_challenges
-    WHERE email=$1 AND verified_token_hash=$2 AND expires_at>NOW() FOR UPDATE`, [email, registrationHash('grant', email, token)]);
-  if (!result.rowCount) throw Object.assign(new Error('Verify your email before creating an account. Your verification may have expired.'), { status: 403 });
+  await requireRegistrationGrant(client, email, token, true);
   // Deleted in the same transaction as account creation; rollback restores the grant.
   await client.query('DELETE FROM registration_challenges WHERE email=$1', [email]);
 }

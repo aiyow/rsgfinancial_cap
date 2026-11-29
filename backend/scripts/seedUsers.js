@@ -1,6 +1,7 @@
 import "dotenv/config";
 import bcrypt from "bcrypt";
 import pool from "../config/db.js";
+import { readSuperAdminSeed, seedSuperAdmin } from "./superAdminSeed.js";
 
 async function seedUsers() {
   const users = [
@@ -37,21 +38,30 @@ async function seedUsers() {
     return;
   }
 
+  let client;
   try {
+    const superAdmin = readSuperAdminSeed();
+    if (superAdmin && users.some(user => user.email.trim().toLowerCase() === superAdmin.email)) {
+      throw new Error("Choose a separate email address for the Super Admin account.");
+    }
+
+    client = await pool.connect();
+    await client.query("BEGIN");
+    const messages = [];
     for (const user of users) {
-      const existingUser = await pool.query(
+      const existingUser = await client.query(
         "SELECT id FROM users WHERE LOWER(email) = LOWER($1)",
         [user.email]
       );
 
       if (existingUser.rows.length > 0) {
-        console.log(`${user.role} already exists: ${user.email}`);
+        messages.push(`${user.role} already exists: ${user.email}`);
         continue;
       }
 
       const passwordHash = await bcrypt.hash(user.password, 12);
 
-      await pool.query(
+      await client.query(
         `INSERT INTO users (full_name, email, password_hash, role, email_verified)
          VALUES ($1, $2, $3, $4, TRUE)`,
         [
@@ -62,14 +72,19 @@ async function seedUsers() {
         ]
       );
 
-      console.log(`${user.role} created: ${user.email}`);
+      messages.push(`${user.role} created: ${user.email}`);
     }
+    if (superAdmin) messages.push(await seedSuperAdmin(client, superAdmin));
+    await client.query("COMMIT");
+    for (const message of messages) console.log(message);
   } catch (error) {
-    console.error("Seeding error:", error);
+    await client?.query("ROLLBACK").catch(() => {});
+    console.error("Seeding error:", error.message);
     process.exitCode = 1;
   } finally {
+    client?.release();
     await pool.end();
   }
 }
 
-seedUsers();
+await seedUsers();

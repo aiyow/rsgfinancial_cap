@@ -17,11 +17,13 @@ export function readRegistrationRecovery() {
   } catch { clearRegistrationRecovery(); return null }
 }
 
-export function saveRegistrationRecovery(email, result) {
+export function saveRegistrationRecovery(email, result, { persist = true } = {}) {
   // Only non-secret challenge metadata. Never persist OTPs, passwords or signup grants.
   const saved = { email:email.trim().toLowerCase(), id:result.challengeId,
     expiresAt:result.expiresAt ? new Date(result.expiresAt).getTime() : Date.now()+10*60*1000,
     retryAt:Date.now()+Math.max(0,Number(result.retryAfterSeconds ?? 60))*1000 }
-  try { sessionStorage.setItem(storageKey,JSON.stringify(saved)) } catch { /* In-memory verification still works. */ }
+  if (persist) {
+    try { sessionStorage.setItem(storageKey,JSON.stringify(saved)) } catch { /* In-memory verification still works. */ }
+  }
   return saved
 }

@@ -20,6 +20,7 @@ import { z } from "zod";
 import pool from "../config/db.js";
 import { allowRoles, requireAuth } from "../middleware/authMiddleware.js";
 import { validateBody } from "../middleware/validate.js";
+import { registrationProofUpload } from '../middleware/registrationProofUpload.js';
 import { createUserNotifications } from "../services/notifications.js";
 import { writeAuditLog } from "../services/audit.js";
 import {
@@ -29,7 +30,10 @@ import {
   verificationExpiryDate,
 } from "../services/email.js";
 
-import { authUserColumns as userColumns, normalizeEmailIdentity, consumeRegistrationGrant, registrationQuota } from "../services/accounts.js";
+import { authUserColumns as userColumns, normalizeEmailIdentity, consumeRegistrationGrant, registrationQuota, requireRegistrationGrant } from "../services/accounts.js";
+import { registrationPrivacyFields, registrationPrivacyNotice } from '../services/registrationPrivacy.js';
+import { quarantineRegistrationProof, saveRegistrationProof } from '../services/registrationProofs.js';
+import { registrationSchema } from "../services/residentRegistration.js";
 
 import loginRoutes from './loginRoutes.js';
 import registrationRoutes from './registrationRoutes.js';
@@ -40,29 +44,12 @@ router.use(loginRoutes);
 const passwordSchema = newPasswordSchema;
 const VERIFICATION_RESEND_COOLDOWN_MS = 60 * 1000;
 
-const registrationTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'Verify your email before creating an account.');
-const requestedUnitSchema = z.coerce.number().int().positive().safe();
-const registrationAccountSchema = z.object({
-  fullName: z.string().trim().min(1).max(205),
-  email: z.string().trim().toLowerCase().email().max(255),
-  password: passwordSchema,
-  registrationToken: registrationTokenSchema,
-  requestedUnitId: requestedUnitSchema,
-}).strict();
-const registrationNameSchema = z.object({
-  firstName: z.string().trim().min(1).max(100),
-  middleInitial: z.string().refine(value => value === '' || (/^[A-Za-z]{1,2}\.?$/.test(value) && value === value.trim()),
-    'MI must be 1–2 letters with an optional period at the end.').optional().default(''),
-  lastName: z.string().trim().min(1).max(100),
-  email: z.string().trim().toLowerCase().email().max(255),
-  password: passwordSchema,
-  registrationToken: registrationTokenSchema,
-  requestedUnitId: requestedUnitSchema,
-}).strict().transform(({ firstName, middleInitial, lastName, email, password, registrationToken, requestedUnitId }) => ({
-  fullName: [firstName, middleInitial, lastName].filter(Boolean).join(' '), email, password, registrationToken, requestedUnitId,
-}));
 // Assemble structured names on the server. Existing clients may still send fullName.
-const registerSchema = z.union([registrationNameSchema, registrationAccountSchema]).pipe(registrationAccountSchema);
+const registerSchema = registrationSchema({
+  requestedUnitId: z.coerce.number().int().positive().safe(),
+  proofType: z.enum(['ID', 'DOCUMENT']),
+  ...registrationPrivacyFields,
+});
 
 const resendVerificationSchema = z.object({
   email: z.string().trim().toLowerCase().email().max(255),
@@ -85,13 +72,19 @@ const changePasswordSchema = z.object({
   newPassword: passwordSchema,
 }).strict();
 
-router.post("/register", validateBody(registerSchema), async (req, res, next) => {
-  res.set('Cache-Control','no-store');
+router.get('/register/privacy-notice', (_req, res) => {
+  res.set('Cache-Control', 'no-store').json({ notice: registrationPrivacyNotice() });
+});
+
+router.post("/register", registrationProofUpload, validateBody(registerSchema), async (req, res, next) => {
   let client;
+  let proof;
   try {
-    const { fullName, password, registrationToken, requestedUnitId } = req.validatedBody;
+    const { fullName, password, registrationToken, requestedUnitId, privacyNoticeVersion, proofType } = req.validatedBody;
     const email = normalizeEmailIdentity(req.validatedBody.email);
     await registrationQuota(pool,'complete-ip',req.ip,10,3600);
+    await requireRegistrationGrant(pool, email, registrationToken);
+    proof = quarantineRegistrationProof(req.file, proofType);
     client = await pool.connect();
     await client.query('BEGIN');
     await consumeRegistrationGrant(client,email,registrationToken);
@@ -114,8 +107,10 @@ router.post("/register", validateBody(registerSchema), async (req, res, next) =>
       VALUES($1,$2,$3,'RESIDENT','PENDING',TRUE) RETURNING ${userColumns}`,[fullName,email,passwordHash]);
     const user = result.rows[0];
     const request = (await client.query(`INSERT INTO resident_registration_requests
-      (user_id, requested_unit_id, requested_unit_number) VALUES ($1, $2, $3) RETURNING id`,
-    [user.id, requestedUnitId, unit.unit_number])).rows[0];
+      (user_id, requested_unit_id, requested_unit_number, privacy_notice_version, privacy_acknowledged_at, proof_scan_status, proof_scan_after)
+      VALUES ($1, $2, $3, $4, clock_timestamp(), 'PENDING', clock_timestamp()) RETURNING id`,
+    [user.id, requestedUnitId, unit.unit_number, privacyNoticeVersion])).rows[0];
+    await saveRegistrationProof(client, request.id, user.id, proof);
     const admins = await client.query("SELECT id FROM users WHERE role='ADMIN' AND is_active=TRUE AND approval_status='APPROVED'");
     await createUserNotifications(client,admins.rows.map(admin=>({
       recipientUserId:admin.id,type:'ACCOUNT_APPROVAL',title:'New resident awaiting approval',
@@ -126,12 +121,16 @@ router.post("/register", validateBody(registerSchema), async (req, res, next) =>
       entityId: request.id, action: rejected ? 'REAPPLY' : 'REGISTER',
       newValues: { ...user, requestedUnitId, requestedUnitNumber: unit.unit_number } });
     await client.query('COMMIT');
-    return res.status(201).json({ message:'Account created. Wait for Admin approval before signing in.',user });
+    return res.status(201).json({ message:'Application received. Your proof will be scanned before Admin review.',user });
   } catch(error) {
     if(client)await client.query('ROLLBACK').catch(()=>{});
     if(error.retryAfterSeconds) res.set('Retry-After',String(error.retryAfterSeconds));
     return next(error);
-  } finally { client?.release(); }
+  } finally {
+    proof?.bytes.fill(0);
+    req.file?.buffer?.fill(0);
+    client?.release();
+  }
 });
 
 router.post("/forgot-password", validateBody(forgotPasswordSchema), async (req, res, next) => {

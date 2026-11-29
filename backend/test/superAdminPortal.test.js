@@ -11,6 +11,7 @@ import pool from '../config/db.js';
 import errorHandler from '../middleware/errorHandler.js';
 import auth from '../routes/authRoutes.js';
 import registrations from '../routes/residentRegistrationRoutes.js';
+import residentRecords from '../routes/residentRecordsRoutes.js';
 import units from '../routes/unitRoutes.js';
 import assignments from '../routes/unitAssignmentRoutes.js';
 import users from '../routes/userRoutes.js';
@@ -24,18 +25,25 @@ import payments from '../routes/paymentRoutes.js';
 import recommendations from '../routes/prescriptiveRecommendationRoutes.js';
 import { createSoaExportRouter } from '../routes/soaExportRoutes.js';
 import { createProtectedSoaExportService } from '../services/soa.js';
+import { mockProofScanner, privacyAcknowledgment, syntheticProof, withProof } from './fixtures/registrationProof.js';
+import { processRegistrationProof } from '../services/registrationProofQueue.js';
 
 test('registration review and Super Admin capabilities work against the migrated schema', async () => {
   const database = new PGlite({ parsers: { 1082: value => value } });
   const query = database.query.bind(database);
+  const scanner = await mockProofScanner();
   const original = { query: pool.query, connect: pool.connect, transport: nodemailer.createTransport };
   const environment = {
+    ...scanner.configure,
     JWT_SECRET: 'super-admin-fixture',
     SMTP_HOST: 'smtp.example.invalid',
     SMTP_USER: 'fixture',
     SMTP_PASSWORD: 'fixture',
     SMTP_FROM: 'fixture@example.invalid',
     LOGIN_OTP_RECOVERY_ADMIN_EMAIL: 'super@example.invalid',
+    SUPER_ADMIN_EMAIL: 'super@example.invalid',
+    SUPER_ADMIN_LOCAL_PASSWORD_ONLY: 'false',
+    NODE_ENV: 'test',
   };
   const previous = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]));
   const migrations = new URL('../database/migrations/', import.meta.url);
@@ -88,31 +96,52 @@ test('registration review and Super Admin capabilities work against the migrated
     })));
     for (const [path, route] of Object.entries({ auth, 'registration-requests': registrations, units,
       'unit-assignments': assignments, users, dashboard, 'audit-logs': audit, notifications, analytics, reports,
-      bills, payments, 'prescriptive-recommendations': recommendations })) {
+      bills, payments, 'prescriptive-recommendations': recommendations, 'admin/resident-records': residentRecords })) {
       app.use('/api/' + path, route);
     }
     app.use(errorHandler);
     server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const token = id => jwt.sign({ id, authVersion: id === 3 ? 1 : 0 }, environment.JWT_SECRET);
-    async function request(path, id, method = 'GET', data) {
+    async function request(path, id, method = 'GET', data, headers = {}) {
       const response = await fetch(`http://127.0.0.1:${server.address().port}/api/${path}`, {
         method, headers: {
           ...(id ? { authorization: 'Bearer ' + token(id) } : {}),
-          ...(data ? { 'content-type': 'application/json' } : {}),
+          ...(data && !(data instanceof FormData) ? { 'content-type': 'application/json' } : {}),
+          ...headers,
         },
-        body: data ? JSON.stringify(data) : undefined,
+        body: data instanceof FormData ? data : data ? JSON.stringify(data) : undefined,
       });
       const type = response.headers.get('content-type');
-      return { status: response.status, body: type?.includes('json') ? await response.json() : await response.arrayBuffer() };
+      return { status: response.status, headers: response.headers, body: type?.includes('json') ? await response.json() : await response.arrayBuffer() };
     }
 
-    const login = await request('auth/login', null, 'POST', { email: 'super@example.invalid', password });
+    const credentials = { email: 'super@example.invalid', password };
+    const login = await request('auth/login', null, 'POST', credentials);
     assert.equal(login.status, 202);
     const otp = mail.at(-1).text.match(/\b\d{6}\b/)[0];
     const loggedIn = await request('auth/login/verify', null, 'POST', { challengeId: login.body.challengeId, otp });
     assert.equal(loggedIn.status, 200);
     assert.equal(loggedIn.body.user.role, 'SUPER_ADMIN');
+
+    process.env.SUPER_ADMIN_LOCAL_PASSWORD_ONLY = 'true';
+    const sentCount = mail.length;
+    assert.equal((await request('auth/login', null, 'POST', { ...credentials, password: 'wrong-password' })).status, 401);
+    const localLogin = await request('auth/login', null, 'POST', credentials);
+    assert.equal(localLogin.status, 200);
+    assert.equal(localLogin.body.user.role, 'SUPER_ADMIN');
+    assert.ok(localLogin.body.token);
+    assert.equal(mail.length, sentCount);
+
+    const forwardedLogin = await request('auth/login', null, 'POST', credentials, { 'X-Forwarded-For': '203.0.113.22' });
+    assert.equal(forwardedLogin.body.code, 'LOGIN_OTP_REQUIRED');
+    process.env.SUPER_ADMIN_EMAIL = 'other@example.invalid';
+    assert.equal((await request('auth/login', null, 'POST', credentials)).body.code, 'LOGIN_OTP_REQUIRED');
+    process.env.SUPER_ADMIN_EMAIL = environment.SUPER_ADMIN_EMAIL;
+    process.env.NODE_ENV = 'production';
+    assert.equal((await request('auth/login', null, 'POST', credentials)).body.code, 'LOGIN_OTP_REQUIRED');
+    process.env.NODE_ENV = environment.NODE_ENV;
+    process.env.SUPER_ADMIN_LOCAL_PASSWORD_ONLY = environment.SUPER_ADMIN_LOCAL_PASSWORD_ONLY;
 
     for (const path of ['users', 'audit-logs']) {
       assert.equal((await request(path, 1)).status, 403);
@@ -148,12 +177,54 @@ test('registration review and Super Admin capabilities work against the migrated
     });
     assert.equal(verified.status, 200);
     assert.deepEqual(verified.body.units.map(unit => Object.keys(unit).sort()), [['id', 'unitNumber'], ['id', 'unitNumber']]);
-    const reapplied = await request('auth/register', null, 'POST', {
+    const proofImage = await syntheticProof();
+    const fields = {
       email: legacy.email, fullName: 'Legacy Resident', password, registrationToken: verified.body.registrationToken, requestedUnitId: 10,
-    });
+    };
+    assert.equal((await request('auth/register/privacy-notice')).body.notice.version, privacyAcknowledgment.privacyNoticeVersion);
+    assert.equal((await request('auth/register', null, 'POST', withProof({ ...fields, privacyAcknowledged: false }, proofImage))).status, 400);
+    assert.equal((await request('auth/register', null, 'POST', withProof({ ...fields, privacyNoticeVersion: 'old' }, proofImage))).status, 400);
+    assert.equal((await request('auth/register', null, 'POST', withProof(fields))).status, 400);
+    assert.equal((await request('auth/register', null, 'POST', withProof(fields, proofImage, 'sample.jpg'))).status, 400);
+    assert.equal((await request('auth/register', null, 'POST', withProof(fields, Buffer.alloc(5 * 1024 * 1024 + 1)))).status, 413);
+    scanner.reply('service error');
+    assert.equal((await query('SELECT COUNT(*)::int AS count FROM resident_registration_proofs')).rows[0].count, 0);
+    assert.equal((await query('SELECT approval_status FROM users WHERE id=$1', [legacy.userId])).rows[0].approval_status, 'REJECTED');
+    const reapplied = await request('auth/register', null, 'POST', withProof(fields, proofImage));
     assert.equal(reapplied.status, 201, JSON.stringify(reapplied.body));
     assert.equal(Number(reapplied.body.user.id), Number(legacy.userId));
-    assert.notEqual((await request('registration-requests', 1)).body.requests[0].id, legacy.id);
+    const renewed = (await request('registration-requests', 1)).body.requests[0];
+    assert.notEqual(renewed.id, legacy.id);
+    assert.equal(renewed.proofType, 'ID');
+    assert.equal(renewed.proofMimeType, 'image/png');
+    assert.equal(renewed.proofScanStatus, 'PENDING');
+    const proofPath = `registration-requests/${renewed.id}/proof`;
+    for (const actor of [2, 3, 5]) {
+      assert.equal((await request(proofPath, actor)).status, 403);
+      assert.equal((await request('admin/resident-records', actor)).status, 403);
+    }
+    assert.equal((await request(proofPath)).status, 401);
+    assert.equal((await request(proofPath, 1)).status, 404);
+    assert.equal((await request(`registration-requests/${renewed.id}/approve`, 1, 'POST', { ...choice, proofReviewed: true })).status, 409);
+    scanner.reply('service error');
+    assert.equal(await processRegistrationProof(), true);
+    assert.equal(await processRegistrationProof(), false);
+    assert.equal((await request('registration-requests', 1)).body.requests[0].proofScanStatus, 'PENDING');
+    assert.equal((await request(proofPath, 1)).status, 404);
+    await query('UPDATE resident_registration_requests SET proof_scan_after=NOW() WHERE id=$1', [renewed.id]);
+    scanner.reply('OK');
+    assert.equal(await processRegistrationProof(), true);
+    assert.equal((await request('registration-requests', 1)).body.requests[0].proofScanStatus, 'CLEAN');
+    const downloaded = await request(proofPath, 1);
+    assert.equal(downloaded.status, 200);
+    assert.equal(downloaded.headers.get('cache-control'), 'private, no-store');
+    assert.equal(downloaded.headers.get('content-type'), 'image/png');
+    assert.equal(downloaded.headers.get('x-content-type-options'), 'nosniff');
+    const stored = (await query('SELECT ciphertext FROM resident_registration_proofs WHERE request_id=$1', [renewed.id])).rows[0];
+    assert.notDeepEqual(Buffer.from(stored.ciphertext), Buffer.from(downloaded.body));
+    const acknowledgement = (await query('SELECT privacy_notice_version,privacy_acknowledged_at FROM resident_registration_requests WHERE id=$1', [renewed.id])).rows[0];
+    assert.equal(acknowledgement.privacy_notice_version, privacyAcknowledgment.privacyNoticeVersion);
+    assert.ok(acknowledgement.privacy_acknowledged_at);
 
     const inbox = (await request('notifications', 5)).body.notifications;
     assert.equal(inbox.length, 2);
@@ -177,8 +248,54 @@ test('registration review and Super Admin capabilities work against the migrated
     assert.equal((await request('reports/financial/export?tab=dues', 5)).status, 200);
     assert.equal((await request('units/soa-names', 5, 'PATCH', { names: [{ unitId: 10, soaResidentName: 'Billing name' }] })).status, 200);
     assert.equal((await request('reports/financial', 2)).status, 200);
+
+    assert.equal((await request(`registration-requests/${renewed.id}/reject`, 1, 'POST', { reason: 'Proof could not be verified' })).status, 200);
+    assert.equal((await request(proofPath, 1)).status, 404);
+    assert.equal((await query('SELECT COUNT(*)::int AS count FROM resident_registration_proofs')).rows[0].count, 0);
+    await query('DELETE FROM registration_rate_limits');
+    async function submitFreshProof() {
+      const sent = await request('auth/register/send-otp', null, 'POST', { email: legacy.email });
+      assert.equal(sent.status, 200);
+      const grant = await request('auth/register/verify-otp', null, 'POST', {
+        email: legacy.email, challengeId: sent.body.challengeId, otp: mail.at(-1).text.match(/\b\d{6}\b/)[0],
+      });
+      assert.equal(grant.status, 200);
+      assert.equal((await request('auth/register', null, 'POST', withProof({ ...fields, registrationToken: grant.body.registrationToken }, proofImage))).status, 201);
+    }
+    await submitFreshProof();
+    scanner.reply('Fixture FOUND');
+    assert.equal(await processRegistrationProof(), true);
+    const failed = (await request('registration-requests', 1)).body.requests[0];
+    assert.equal(failed.proofScanStatus, 'FAILED');
+    assert.equal((await query('SELECT COUNT(*)::int AS count FROM resident_registration_proofs')).rows[0].count, 0);
+    assert.equal((await request(`registration-requests/${failed.id}/approve`, 1, 'POST', { unitId: 10, relationshipType: 'TENANT', proofReviewed: true })).status, 409);
+    assert.equal((await request(`registration-requests/${failed.id}/reject`, 1, 'POST', { reason: 'File failed verification' })).status, 200);
+    await submitFreshProof();
+    scanner.reply('OK');
+    assert.equal(await processRegistrationProof(), true);
+    const fresh = (await request('registration-requests', 1)).body.requests[0];
+    const assign = { relationshipType: 'TENANT', unitId: 10 };
+    assert.equal((await request(`registration-requests/${fresh.id}/approve`, 1, 'POST', assign)).status, 400);
+    assert.equal((await request(`registration-requests/${fresh.id}/approve`, 1, 'POST', { ...assign, proofReviewed: true })).status, 200);
+    const records = (await request('admin/resident-records?search=Unit%20305', 1)).body;
+    assert.equal(records.total, 1);
+    assert.equal(Number(records.records[0].proofRequestId), Number(fresh.id));
+    assert.equal(records.records[0].verification, 'PROOF_REVIEWED');
+    assert.equal(records.records[0].assignments[0].unitNumber, '305');
+    assert.equal(records.records[0].assignments[0].startDate, (await query("SELECT to_char((NOW() AT TIME ZONE 'Asia/Manila')::date,'YYYY-MM-DD') AS date")).rows[0].date);
+    assert.equal((await request(`users/${legacy.userId}`, 5, 'DELETE', {})).status, 409);
+    const freshAssignment = (await request('unit-assignments', 5)).body.assignments.find(row => Number(row.unitId) === 10);
+    assert.equal((await request(`unit-assignments/${freshAssignment.id}`, 5, 'DELETE')).status, 200);
+    const unassigned = (await request('admin/resident-records?search=Legacy', 1)).body.records[0];
+    assert.deepEqual(unassigned.assignments, []);
+    assert.equal((await request(`registration-requests/${fresh.id}/proof`, 1)).status, 200);
+    assert.equal((await request(`users/${legacy.userId}`, 5, 'DELETE', {})).status, 200);
+    assert.equal((await request(`registration-requests/${fresh.id}/proof`, 1)).status, 404);
+    assert.equal((await query('SELECT COUNT(*)::int AS count FROM resident_registration_proofs')).rows[0].count, 0);
+    assert.equal((await query("SELECT COUNT(*)::int AS count FROM audit_logs WHERE action='VIEW_PROOF' AND actor_user_id=1")).rows[0].count, 2);
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));
+    await scanner.close();
     pool.query = original.query;
     pool.connect = original.connect;
     nodemailer.createTransport = original.transport;

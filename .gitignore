@@ -1,6 +1,11 @@
 .env
 .env.*
 !.env.example
+/backend/.venv-ocr/
+/backend/.ocr-python/
+/backend/.ocr-uv-cache/
+/backend/.ocr-models/
+/backend/ocr/__pycache__/
 
 node_modules/
 dist/

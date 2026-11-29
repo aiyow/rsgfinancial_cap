@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import authRoutes from '../routes/authRoutes.js';
+import { registrationPrivacyNotice } from '../services/registrationPrivacy.js';
 
 // Invoke production validation only; no account creation, DB query, or email.
-const validator = authRoutes.stack.find(layer => layer.route?.path === '/register').route.stack[0].handle;
+const validator = authRoutes.stack.find(layer => layer.route?.path === '/register').route.stack[1].handle;
 function validate(body) {
   const req = { body };
   let status = 200;
@@ -13,7 +14,8 @@ function validate(body) {
   validator(req, res, () => { passed = true; });
   return { status, passed, payload, body: req.validatedBody };
 }
-const account = { registrationToken: 't'.repeat(43), requestedUnitId: 1, firstName: 'Jane', lastName: 'Doe', email: 'names@example.invalid', password: 'Maple7!xyZab' };
+const proofFields = { privacyNoticeVersion: registrationPrivacyNotice().version, privacyAcknowledged: true, proofType: 'ID' };
+const account = { registrationToken: 't'.repeat(43), requestedUnitId: 1, firstName: 'Jane', lastName: 'Doe', email: 'names@example.invalid', password: 'Maple7!xyZab', ...proofFields };
 
 test('registration accepts optional MI or 1–2 letters with one optional final period', () => {
   for (const middleInitial of ['', 'J', 'j', 'JP', 'jp', 'J.', 'j.', 'JP.', 'jp.']) {
@@ -45,7 +47,7 @@ test('the server assembles trimmed names and preserves 100-character individual 
 });
 
 test('fullName clients still require verified-email proof', () => {
-  const result = validate({ fullName: 'Jane Doe', email: account.email, password: account.password, registrationToken: account.registrationToken, requestedUnitId: 1 });
+  const result = validate({ fullName: 'Jane Doe', email: account.email, password: account.password, registrationToken: account.registrationToken, requestedUnitId: 1, ...proofFields });
   assert.equal(result.passed, true);
   assert.equal(result.body.fullName, 'Jane Doe');
 });

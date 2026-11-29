@@ -3,6 +3,10 @@ node_modules
 .env.*
 !.env.example
 .tools
+.venv-ocr
+.ocr-python
+.ocr-uv-cache
+.ocr-models
 .protected-soa-check
 uploads
 test

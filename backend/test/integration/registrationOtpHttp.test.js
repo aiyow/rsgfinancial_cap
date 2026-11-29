@@ -14,6 +14,8 @@ import residentRegistrationRoutes from '../../routes/residentRegistrationRoutes.
 import errorHandler from '../../middleware/errorHandler.js';
 import { registrationHash, cleanupRegistrationData } from "../../services/accounts.js";
 import { hashVerificationToken } from "../../services/email.js";
+import { mockProofScanner, syntheticProof, withProof } from '../fixtures/registrationProof.js';
+import { processRegistrationProof } from '../../services/registrationProofQueue.js';
 
 test('email-first signup, durable limits, one-time verification and separate approval',async t=>{
  const schema='codex_registration_'+randomUUID().replaceAll('-','');
@@ -22,8 +24,10 @@ test('email-first signup, durable limits, one-time verification and separate app
  if(url)url.hostname=url.hostname.replace('-pooler.','.');
  const fixtures=new pg.Pool({...url?{connectionString:url.toString(),ssl:pool.options.ssl}:pool.options,options:`-c search_path=${schema}`,connectionTimeoutMillis:10000,max:8});
  const setup=await fixtures.connect();
+ const scanner=await mockProofScanner();
+ const proofImage=await syntheticProof();
  const original={query:pool.query,connect:pool.connect,transport:nodemailer.createTransport};
- const keys=['JWT_SECRET','SMTP_HOST','SMTP_USER','SMTP_PASSWORD','SMTP_FROM'];
+ const keys=['JWT_SECRET','SMTP_HOST','SMTP_USER','SMTP_PASSWORD','SMTP_FROM', ...Object.keys(scanner.configure)];
  const environment=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
  const mail=[];let server,created=false,failMail=false,failNotifications=false,failAssignment=false;
  try {
@@ -47,8 +51,12 @@ test('email-first signup, durable limits, one-time verification and separate app
    (2,'Verified Pending','pending@example.invalid',$1,'RESIDENT','PENDING',TRUE),
    (3,'Legacy Pending','legacy@example.invalid',$1,'RESIDENT','PENDING',FALSE)`,[hash]);
   await setup.query(await readFile(new URL('../../database/migrations/052_resident_registration_requests.sql',import.meta.url),'utf8'));
+  await setup.query(await readFile(new URL('../../database/migrations/054_resident_registration_invitations.sql',import.meta.url),'utf8'));
+  await setup.query(await readFile(new URL('../../database/migrations/055_resident_registration_proofs.sql',import.meta.url),'utf8'));
+  await setup.query(await readFile(new URL('../../database/migrations/056_registration_proof_scan_queue.sql',import.meta.url),'utf8'));
   process.env.JWT_SECRET='isolated-signup-secret';
   Object.assign(process.env,{SMTP_HOST:'smtp.invalid',SMTP_USER:'fixture',SMTP_PASSWORD:'fixture',SMTP_FROM:'fixture@example.invalid'});
+  Object.assign(process.env,scanner.configure);
   nodemailer.createTransport=()=>({async sendMail(message){if(failMail)throw new Error('Simulated delivery failure');mail.push(message);}});
   async function scoped(){const client=await fixtures.connect();assert.equal((await client.query('SELECT current_schema() AS schema')).rows[0].schema,schema);return client;}
   pool.query=async(sql,values)=>{const c=await scoped();try{return await c.query(sql,values);}finally{c.release();}};
@@ -60,13 +68,14 @@ test('email-first signup, durable limits, one-time verification and separate app
   app.use('/api/registration-requests',residentRegistrationRoutes);app.use(errorHandler);
   server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
   async function request(path,body,token,method=body?'POST':'GET'){
-   const response=await fetch(`http://127.0.0.1:${server.address().port}/api/${path}`,{method,headers:{'Content-Type':'application/json',...(token?{Authorization:`Bearer ${token}`}:{})},...(body?{body:JSON.stringify(body)}:{})});
+   const multipart=body instanceof FormData;
+   const response=await fetch(`http://127.0.0.1:${server.address().port}/api/${path}`,{method,headers:{...(!multipart?{'Content-Type':'application/json'}:{}),...(token?{Authorization:`Bearer ${token}`}:{})},...(body?{body:multipart?body:JSON.stringify(body)}:{})});
    return{status:response.status,data:await response.json(),retry:response.headers.get('Retry-After')};
   }
   const send=email=>request('auth/register/send-otp',{email});
   const verify=(email,id,otp)=>request('auth/register/verify-otp',{email,challengeId:id,otp});
   const details=(email,registrationToken)=>({firstName:'Signup',middleInitial:'JP.',lastName:'Fixture',email,password:'StrongPass7!xy',registrationToken,requestedUnitId:10});
-  const register=(email,token)=>request('auth/register',details(email,token));
+  const register=(email,token)=>request('auth/register',withProof(details(email,token),proofImage));
   const code=()=>mail.at(-1).text.match(/code is: (\d{6})/)[1];
   async function signIn(email,password){
    const started=await request('auth/login',{email,password});assert.equal(started.status,202);assert.equal(started.data.code,'LOGIN_OTP_REQUIRED');
@@ -100,6 +109,7 @@ test('email-first signup, durable limits, one-time verification and separate app
    const queue=await request('registration-requests',undefined,adminToken);
    const signup=queue.data.requests.find(row=>row.userId===saved.data.user.id);
    assert.equal(signup.requestedUnitNumber,'305');
+   assert.equal(signup.proofScanStatus,'PENDING');
    assert.equal(queue.data.requests.find(row=>row.userId==='2').requestedUnitId,null);
    assert.equal((await setup.query('SELECT COUNT(*)::int AS n FROM user_notifications WHERE dedupe_key=$1',[`account-approval:request:${signup.id}`])).rows[0].n,1);
    const pendingLogin=await request('auth/login',{email,password:'StrongPass7!xy'});assert.equal(pendingLogin.status,403);assert.equal(pendingLogin.data.code,'ACCOUNT_APPROVAL_REQUIRED');
@@ -107,8 +117,10 @@ test('email-first signup, durable limits, one-time verification and separate app
    assert.equal((await request('auth/me',undefined,forgedPendingSession)).status,401);
    assert.equal((await request('auth/forgot-password',{email})).status,403);
    assert.equal((await request(`users/${saved.data.user.id}`,{approvalStatus:'APPROVED'},adminToken,'PATCH')).status,403);
-   const decision={unitId:11,relationshipType:'TENANT',effectiveDate:'2026-01-01'};
+   const decision={unitId:11,relationshipType:'TENANT',proofReviewed:true};
    const approve=(body)=>request(`registration-requests/${signup.id}/approve`,body,adminToken);
+   assert.equal((await approve(decision)).status,409);
+   assert.equal(await processRegistrationProof(),true);
    assert.equal((await approve({...decision,unitId:999})).status,409);
    failAssignment=true;assert.equal((await approve(decision)).status,503);failAssignment=false;
    assert.equal((await setup.query('SELECT approval_status FROM users WHERE id=$1',[signup.userId])).rows[0].approval_status,'PENDING');
@@ -195,7 +207,7 @@ test('email-first signup, durable limits, one-time verification and separate app
    assert.equal((await setup.query('SELECT COUNT(*)::int AS n FROM users')).rows[0].n,before);
   });
  } finally {
-  if(server)await new Promise(resolve=>server.close(resolve));pool.query=original.query;pool.connect=original.connect;nodemailer.createTransport=original.transport;
+  if(server)await new Promise(resolve=>server.close(resolve));await scanner.close();pool.query=original.query;pool.connect=original.connect;nodemailer.createTransport=original.transport;
   for(const key of keys){if(environment[key]===undefined)delete process.env[key];else process.env[key]=environment[key];}
   if(created&&/^codex_registration_[a-f0-9]{32}$/.test(schema))await setup.query(`DROP SCHEMA "${schema}" CASCADE`);
   setup.release();await fixtures.end();await pool.end();

@@ -24,6 +24,16 @@ services:
         sync: false
       - key: CLIENT_URL
         sync: false
+      - key: REGISTRATION_PROOF_KEY
+        sync: false
+      - key: REGISTRATION_CLAMD_HOST
+        sync: false
+      - key: REGISTRATION_CLAMD_PORT
+        sync: false
+      - key: REGISTRATION_PRIVACY_CONTROLLER
+        sync: false
+      - key: REGISTRATION_PRIVACY_CONTACT
+        sync: false
       - key: SOA_PROTECTED_EXPORTS_ENABLED
         value: true
       - key: SMTP_HOST
@@ -101,6 +111,9 @@ services:
         name: X-Robots-Tag
         value: noindex, nofollow
       - path: /register
+        name: X-Robots-Tag
+        value: noindex, nofollow
+      - path: /register/invite
         name: X-Robots-Tag
         value: noindex, nofollow
       - path: /forgot-password

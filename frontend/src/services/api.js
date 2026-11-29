@@ -52,10 +52,10 @@ export async function apiRequest(path, { token, body, ...options } = {}) {
   return data
 }
 
-export async function apiFile(path, { token, signal } = {}) {
+export async function apiFile(path, { token, signal, cache } = {}) {
   const headers = new Headers()
   if (token) headers.set('Authorization', `Bearer ${token}`)
-  const response = await fetch(`${API_URL}${path}`, { headers, signal })
+  const response = await fetch(`${API_URL}${path}`, { headers, signal, cache })
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
     const error = new Error(data.message || 'The file could not be loaded.')

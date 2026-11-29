@@ -7,6 +7,8 @@ import authRoutes from "./routes/authRoutes.js";
 import accountRoutes from "./routes/accountRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
 import residentRegistrationRoutes from "./routes/residentRegistrationRoutes.js";
+import residentInvitationRoutes from "./routes/residentInvitationRoutes.js";
+import residentRecordsRoutes from "./routes/residentRecordsRoutes.js";
 import unitRoutes from "./routes/unitRoutes.js";
 import unitAssignmentRoutes from "./routes/unitAssignmentRoutes.js";
 import billingPeriodRoutes from "./routes/billingPeriodRoutes.js";
@@ -31,6 +33,7 @@ import errorHandler from "./middleware/errorHandler.js";
 dotenv.config({ path: new URL("./.env", import.meta.url) });
 
 import { startRegistrationCleanup } from "./services/accounts.js";
+import { startRegistrationProofQueue } from './services/registrationProofQueue.js';
 import { startLoginVerificationCleanup } from './services/loginVerification.js';
 const app = express();
 // Set only when deployed behind a known reverse proxy. Never trust arbitrary forwarded IP headers.
@@ -52,6 +55,8 @@ app.use("/api/auth", authRoutes);
 app.use("/api/account", accountRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/registration-requests", residentRegistrationRoutes);
+app.use("/api/registration-links", residentInvitationRoutes);
+app.use("/api/admin/resident-records", residentRecordsRoutes);
 app.use("/api/units", unitRoutes);
 app.use("/api/unit-assignments", unitAssignmentRoutes);
 app.use("/api/billing-periods", billingPeriodRoutes);
@@ -97,6 +102,7 @@ app.listen(port, () => {
   console.log(`Server running at http://localhost:${port}`);
   startSoaReminderScheduler();
   startRegistrationCleanup();
+  startRegistrationProofQueue();
   startLoginVerificationCleanup();
   startProtectedSoaMaintenance(protectedSoaExports);
   startWebPushDelivery();

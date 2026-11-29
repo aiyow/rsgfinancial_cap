@@ -4,6 +4,7 @@ import { X } from 'lucide-react'
 import useAuth from '../hooks/useAuth'
 import { apiRequest } from '../services/api'
 import { formatLabel } from '../utils/formatText'
+import UnitRegistrationLinks from './UnitRegistrationLinks'
 
 const money = (value) => new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(Number(value || 0))
 const date = (value) => value ? new Date(`${String(value).slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: '2-digit', timeZone: 'UTC' }) : '—'
@@ -30,7 +31,7 @@ export default function UnitDetailsModal({ unitId, onClose }) {
         closeRef.current()
       }
       if (event.key !== 'Tab') return
-      const controls = [...dialogRef.current.querySelectorAll('button:not(:disabled), a[href], [tabindex="0"]')]
+      const controls = [...dialogRef.current.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), [tabindex="0"]')]
         .filter((element) => element.getClientRects().length > 0)
       const first = controls[0], last = controls.at(-1)
       if (!controls.length) { event.preventDefault(); return }
@@ -90,6 +91,7 @@ export default function UnitDetailsModal({ unitId, onClose }) {
           <h3 className="border-b border-[var(--border)] px-4 py-3 font-bold">Assigned accounts</h3>
           {data.assignments.length ? <ul className="divide-y divide-[var(--border)]">{data.assignments.map((assignment) => <li key={assignment.id} className="px-4 py-3"><p className="font-bold">{assignment.residentName}</p><p className="break-words text-sm text-[var(--muted)]">{formatLabel(assignment.relationshipType)}{assignment.isPrimaryPayer ? ' · Primary payer' : ''}</p></li>)}</ul> : <p className="p-4 text-sm text-[var(--muted)]">No active unit assignments.</p>}
         </section>
+        {user.role === 'ADMIN' && <UnitRegistrationLinks unitId={unitId} token={token} />}
         <section aria-labelledby="unit-billing-title">
           <h3 id="unit-billing-title" className="font-bold">Billing history</h3>
           {data.bills.length ? <div className="mt-3 overflow-x-auto rounded-xl border border-[var(--border)]"><table className="w-full min-w-[700px] text-left text-sm"><thead className="bg-[var(--app-bg)]"><tr>{['Billing period', 'Due date', 'Total', 'Remaining balance', 'Status', 'Bill'].map((label) => <th key={label} className="px-3 py-3">{label}</th>)}</tr></thead><tbody className="divide-y divide-[var(--border)]">{data.bills.map((bill) => <tr key={bill.id}><td className="px-3 py-3">{date(bill.periodStart)} – {date(bill.periodEnd)}</td><td className="px-3 py-3">{date(bill.dueDate)}</td><td className="px-3 py-3">{money(bill.totalAmount)}</td><td className="px-3 py-3">{money(bill.remainingBalance)}</td><td className="px-3 py-3">{formatLabel(bill.paymentStatus)}</td><td className="px-3 py-3"><Link to={`${billRoot}/${bill.id}`} className="inline-flex min-h-9 items-center justify-center whitespace-nowrap rounded-lg bg-[var(--primary)] px-3 py-2 text-xs font-bold !text-white shadow-sm transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] focus-visible:ring-offset-2">View bill</Link></td></tr>)}</tbody></table></div> : <p className="mt-3 rounded-xl bg-[var(--app-bg)] p-4 text-sm text-[var(--muted)]">No billing records available for this unit.</p>}

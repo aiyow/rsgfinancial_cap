@@ -7,7 +7,7 @@ import useAuth from '../../hooks/useAuth'
 import { apiRequest } from '../../services/api'
 
 const blankUnit = { unitNumber: '', floor: '', billableAreaSqm: '', occupancyStatus: 'VACANT' }
-const blankAssignment = { userId: '', relationshipType: 'OWNER', isPrimaryPayer: false, startDate: '' }
+const blankAssignment = { userId: '', relationshipType: 'OWNER', isPrimaryPayer: false }
 const inputClass = 'mt-1.5 w-full rounded-lg border border-[var(--border)] bg-white px-3 py-2 text-sm text-[var(--ink)] outline-none focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--active-bg)]'
 const actionClass = 'rounded-md border border-[var(--border)] bg-white px-2.5 py-1.5 text-xs font-bold text-[var(--ink)] transition hover:border-[var(--primary)] hover:bg-[var(--app-bg)]'
 
@@ -193,9 +193,8 @@ export default function AdminUnitsPage() {
     event.preventDefault()
     if (!editingId) return
     setAssignmentBusy(true)
-    const { startDate, ...assignment } = assignmentForm
     const created = await runAction(
-      () => apiRequest('/api/unit-assignments', { method: 'POST', token, body: { ...assignment, unitId: editingId, ...(startDate ? { startDate } : {}) } }),
+      () => apiRequest('/api/unit-assignments', { method: 'POST', token, body: { ...assignmentForm, unitId: editingId } }),
       'Account assigned.',
     )
     if (created) {
@@ -401,7 +400,6 @@ function UnitModal({ assignments, assignmentBusy, assignmentForm, form, mode, re
             <form onSubmit={onCreateAssignment} className="mt-4 grid gap-3 rounded-xl bg-[var(--app-bg)] p-4 sm:grid-cols-2">
               <Field label="Resident"><ResidentSearchPicker residents={residents} value={assignmentForm.userId} onChange={(value) => onAssignmentChange('userId', value)} /></Field>
               <Field label="Relationship"><select value={assignmentForm.relationshipType} onChange={(event) => onAssignmentChange('relationshipType', event.target.value)} className={inputClass}><option value="OWNER">Owner</option><option value="TENANT">Tenant</option></select></Field>
-              <Field label="Effective start date"><input type="date" value={assignmentForm.startDate} onChange={(event) => onAssignmentChange('startDate', event.target.value)} className={inputClass} /></Field>
               <label className="flex items-center gap-2 text-sm font-bold text-[var(--ink)] sm:col-span-2"><input type="checkbox" checked={assignmentForm.isPrimaryPayer} onChange={(event) => onAssignmentChange('isPrimaryPayer', event.target.checked)} /> Primary payer for this unit</label>
               <div className="sm:col-span-2"><button disabled={assignmentBusy || !assignmentForm.userId} className="rounded-lg bg-[var(--primary)] px-4 py-2.5 text-sm font-bold text-white disabled:bg-slate-300">{assignmentBusy ? 'Assigning...' : 'Add account assignment'}</button></div>
             </form>

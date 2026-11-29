@@ -32,6 +32,22 @@ const tooManyAttempts = {
   code: 'LOGIN_CODE_ATTEMPTS_EXCEEDED',
   message: 'Too many incorrect codes. Start signing in again for a new code.',
 };
+const loopbackAddresses = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const localHostNames = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+function isLocalSuperAdminTest(req, user) {
+  const testEmail = normalizeEmailIdentity(process.env.SUPER_ADMIN_EMAIL);
+  return process.env.SUPER_ADMIN_LOCAL_PASSWORD_ONLY === 'true'
+    && process.env.NODE_ENV !== 'production'
+    && user.role === 'SUPER_ADMIN'
+    && Boolean(testEmail)
+    && normalizeEmailIdentity(user.email) === testEmail
+    && loopbackAddresses.has(req.socket.remoteAddress)
+    && loopbackAddresses.has(req.ip)
+    && localHostNames.has(req.hostname)
+    && !req.get('x-forwarded-for')
+    && !req.get('forwarded');
+}
 
 function accountStatus(user) {
   if (user.approvalStatus === 'REJECTED') {
@@ -110,7 +126,8 @@ router.post('/login', ...signInRoute(loginSchema, async req => {
     if (unavailable) return [403, unavailable];
 
     const recoveryEmail = normalizeEmailIdentity(process.env.LOGIN_OTP_RECOVERY_ADMIN_EMAIL);
-    if (recoveryEmail && user.role === 'ADMIN' && normalizeEmailIdentity(user.email) === recoveryEmail) {
+    if (isLocalSuperAdminTest(req, user)
+      || (recoveryEmail && user.role === 'ADMIN' && normalizeEmailIdentity(user.email) === recoveryEmail)) {
       return [200, loginSession(user)];
     }
 

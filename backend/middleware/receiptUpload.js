@@ -3,6 +3,7 @@ import sharp from 'sharp';
 import {
   MAX_RECEIPT_BYTES,
   MAX_RECEIPT_IMAGES,
+  MAX_RECEIPT_PIXELS,
   RECEIPT_TYPE_MESSAGE,
   receiptExtension,
   receiptFileError,
@@ -27,7 +28,7 @@ async function validateReceipt(file) {
   const extension = receiptExtension(file.originalname);
   let format;
   try {
-    const image = sharp(file.buffer);
+    const image = sharp(file.buffer, { limitInputPixels: MAX_RECEIPT_PIXELS });
     const metadata = await image.metadata();
     format = metadata.format;
     if (format !== 'png' && format !== 'jpeg') {
@@ -36,7 +37,10 @@ async function validateReceipt(file) {
     // Decode the pixels as well: a forged signature or damaged header is not an image.
     await image.stats();
   } catch {
-    throw invalidReceipt('The file must contain a readable JPEG/JPG or PNG image. Choose a valid receipt image.');
+    throw Object.assign(
+      invalidReceipt('The file must contain a readable JPEG/JPG or PNG image. Choose a valid receipt image.'),
+      { code: 'OCR_UNREADABLE' },
+    );
   }
   // Messaging apps can give a JPEG image a PNG filename (or the reverse).
   const expectedFormat = extension === '.png' ? 'png' : 'jpeg';
@@ -52,7 +56,10 @@ export function receiptUpload(req, res, next) {
   const timing = res.locals.receiptOcrTiming;
   const started = performance.now();
   const finish = error => {
-    if (timing) timing.uploadValidationMs = performance.now() - started;
+    if (timing) {
+      timing.uploadValidationMs = performance.now() - started;
+      if (error?.code === 'OCR_UNREADABLE') timing.code = error.code;
+    }
     return next(error);
   };
   receiveReceipt(req, res, error => {

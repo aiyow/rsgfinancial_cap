@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { registrationPrivacyNotice } from '../services/registrationPrivacy.js';
 import { readFile } from 'node:fs/promises';
 import {
   passwordIssues,
@@ -83,7 +84,7 @@ function validate(router, path, method, index, body) {
 
 const email = 'policy@example.invalid';
 const newPasswordRoutes = [
-  { router: authRoutes, path: '/register', method: 'post', index: 0, body: { email, fullName: 'Policy Test', registrationToken: 't'.repeat(43), requestedUnitId: 1 }, field: 'password' },
+  { router: authRoutes, path: '/register', method: 'post', index: 1, body: { email, fullName: 'Policy Test', registrationToken: 't'.repeat(43), requestedUnitId: 1, privacyNoticeVersion: registrationPrivacyNotice().version, privacyAcknowledged: true, proofType: 'ID' }, field: 'password' },
   { router: authRoutes, path: '/reset-password', method: 'post', index: 0, body: { email, resetToken: 'r'.repeat(43) }, field: 'password' },
   { router: authRoutes, path: '/change-password', method: 'post', index: 2, body: { currentPassword: 'old12345' }, field: 'newPassword' },
   { router: userRoutes, path: '/', method: 'post', index: 0, body: { email, fullName: 'Policy Test', role: 'RESIDENT' }, field: 'password' },

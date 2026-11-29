@@ -4,6 +4,7 @@ import { dashboardPathFor } from './constants/routes'
 import useAuth from './hooks/useAuth'
 import Login from './pages/Login'
 import Register from './pages/Register'
+import RegisterInvite from './pages/RegisterInvite'
 import VerifyEmail from './pages/VerifyEmail'
 import PendingApproval from './pages/PendingApproval'
 import ForgotPassword from './pages/ForgotPassword'
@@ -13,6 +14,7 @@ import AdminUnitsPage from './pages/admin/AdminUnitsPage'
 import AdminUnitsViewPage from './pages/admin/AdminUnitsViewPage'
 import AdminUsersPage from './pages/admin/AdminUsersPage'
 import RegistrationRequestsPage from './pages/admin/RegistrationRequestsPage'
+import ResidentRecordsPage from './pages/admin/ResidentRecordsPage'
 import OperationalDashboard from './pages/shared/OperationalDashboard'
 import AdminSoaPage from './pages/admin/AdminSoaPage'
 import AdminSoaBatchPage from './pages/admin/AdminSoaBatchPage'
@@ -53,6 +55,7 @@ export default function App() {
       <Route path="/" element={<HomeRedirect />} />
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
+      <Route path="/register/invite" element={<RegisterInvite />} />
       <Route path="/verify-email" element={<VerifyEmail />} />
       <Route path="/pending-approval" element={<PendingApproval />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
@@ -65,6 +68,7 @@ export default function App() {
       <Route path="/admin" element={<ProtectedRoute allowedRole="ADMIN"><AdminDashboard /></ProtectedRoute>} />
       <Route path="/admin/users" element={<ProtectedRoute allowedRole="ADMIN"><Navigate to="/admin/registration-requests" replace /></ProtectedRoute>} />
       <Route path="/admin/registration-requests" element={<ProtectedRoute allowedRole="ADMIN"><RegistrationRequestsPage /></ProtectedRoute>} />
+      <Route path="/admin/resident-records" element={<ProtectedRoute allowedRole="ADMIN"><ResidentRecordsPage /></ProtectedRoute>} />
       <Route path="/admin/units" element={<ProtectedRoute allowedRole="ADMIN"><AdminUnitsViewPage /></ProtectedRoute>} />
       <Route path="/admin/soa" element={<ProtectedRoute allowedRole="ADMIN"><AdminSoaPage /></ProtectedRoute>} />
       <Route path="/admin/soa/batches/:periodId" element={<ProtectedRoute allowedRole="ADMIN"><AdminSoaBatchPage /></ProtectedRoute>} />

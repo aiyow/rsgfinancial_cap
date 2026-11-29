@@ -9,8 +9,8 @@ import pool from "../config/db.js";
 import { allowRoles, requireAuth } from "../middleware/authMiddleware.js";
 import { requireId, validateBody } from "../middleware/validate.js";
 import { receiptUpload } from "../middleware/receiptUpload.js";
-import { inspectReceiptQuality, receiptDeliveryUrl, timeReceiptPhase } from "../services/receipts.js";
-import { analyzeReceiptImages, cleanupReceiptImages, ensureReceiptImagesSchema, insertReceiptImages, receiptHash, receiptImagesSelectSql, receiptTypeFromRequest, uploadReceiptImages } from '../services/receiptBatches.js';
+import { emptyReceiptAnalysis, inspectReceiptQuality, receiptDeliveryUrl, timeReceiptPhase } from "../services/receipts.js";
+import { analyzeReceiptImages, cleanupReceiptImages, ensureReceiptImagesSchema, insertReceiptImages, mergeReceiptAnalyses, receiptHash, receiptImagesSelectSql, receiptTypeFromRequest, uploadReceiptImages } from '../services/receiptBatches.js';
 import { writeAuditLog } from "../services/audit.js";
 
 import { regeneratePrescriptiveRecommendations } from "../services/analytics.js";
@@ -181,8 +181,25 @@ async function previewReceipt(req, res) {
       const timer = setTimeout(() => forgetReceiptPreview(key), RECEIPT_PREVIEW_TTL_MS).unref();
       receiptPreviews.set(key, { analysis, timer });
     }
+    if (timing && analysis.quality.status !== 'GOOD') timing.code = 'OCR_QUALITY_REJECTED';
     return analysis;
-  } catch {
+  } catch (error) {
+    if (timing) timing.code = error.code || 'OCR_WORKER_ERROR';
+    if (error.code !== 'OCR_UNREADABLE') {
+      // A recognition outage should still let a valid receipt enter Admin review.
+      const images = [];
+      try {
+        for (const file of req.files) {
+          const quality = await timeReceiptPhase(timing, 'preprocessMs', () => inspectReceiptQuality(file.buffer));
+          images.push(emptyReceiptAnalysis(quality, ['Automatic recognition is unavailable. Admin will check the receipt.']));
+        }
+        const analysis = mergeReceiptAnalyses(images, receiptType);
+        if (timing && analysis.quality.status !== 'GOOD') timing.code = 'OCR_QUALITY_REJECTED';
+        return analysis;
+      } catch (qualityError) {
+        if (timing) timing.code = qualityError.code || 'OCR_UNREADABLE';
+      }
+    }
     res.status(400).json({ message: "The uploaded file is not a readable JPEG/JPG or PNG image." });
     return null;
   }
@@ -194,8 +211,10 @@ router.use("/bills/:id/preview", (req, res, next) => {
   const timing = { uploadValidationMs: 0, databaseMs: 0, preprocessMs: 0, queueMs: 0, workerInitMs: 0, recognitionMs: 0 };
   res.locals.receiptOcrTiming = timing;
   res.once('finish', () => {
-    const phases = Object.fromEntries(Object.entries(timing).map(([key, value]) => [key,
+    const { imageTimings = [], ...totals } = timing;
+    const phases = Object.fromEntries(Object.entries(totals).map(([key, value]) => [key,
       typeof value === 'number' ? Math.round(value) : value]));
+    for (const metrics of imageTimings) console.info('Receipt OCR preview image', metrics);
     console.info('Receipt OCR preview', { ...phases, imageCount: req.files?.length ?? 0,
       status: res.statusCode, totalMs: Math.round(performance.now() - started) });
   });

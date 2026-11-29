@@ -222,6 +222,8 @@ const tasks = new Map([
   ['accounts:migrate-registration', migrateRegistration],
   ['accounts:migrate-registration-requests', applyMigrations('052_resident_registration_requests.sql')],
   ['accounts:migrate-super-admin', applyMigrations('053_super_admin_role.sql')],
+  ['accounts:migrate-resident-invitations', applyMigrations('054_resident_registration_invitations.sql')],
+  ['accounts:migrate-registration-proofs', applyMigrations('055_resident_registration_proofs.sql', '056_registration_proof_scan_queue.sql')],
   ['accounts:migrate-login', applyMigrations('048_login_verification.sql')],
   ['audit:migrate', migrateAudit],
   ['payments:migrate', migratePaymentLedger],

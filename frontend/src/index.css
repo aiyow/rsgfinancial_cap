@@ -47,6 +47,25 @@
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--app-bg); }
 a { color: inherit; text-decoration: none; }
+.registration-privacy-link {
+  color: #075840;
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+.registration-privacy-link:hover { color: #03402e; }
+.registration-privacy-link:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+.resident-proof-image-link {
+  color: #075840;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.resident-proof-image-link:hover { color: #03402e; }
 button, input { font: inherit; }
 .admin-payment-queue .queue-search { font-size: 13px; }
 .admin-payment-queue :is(.queue-control, .queue-status, .queue-date) { font-size: 12px; }

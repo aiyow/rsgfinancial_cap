@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import pool from '../config/db.js';
 import { analyzeReceiptImages } from './receiptBatches.js';
 import { MAX_RECEIPT_BYTES, receiptDeliveryUrl } from './receipts.js';
+import { rapidOcrBackgroundTimeoutMs, timeOcrPhase } from './rapidOcr.js';
 
 const MAX_ATTEMPTS = 3;
 const POLL_INTERVAL_MS = 3000;
@@ -81,18 +82,34 @@ export async function processReceiptOcrJob({ db = pool, loadImage = readImage, a
     await rescheduleReceipt(db, job);
     return true;
   }
+  const started = performance.now();
+  const timing = {};
   try {
     const { rows: images } = await db.query(`
       SELECT id, cloudinary_public_id AS "publicId"
       FROM payment_receipt_images WHERE payment_submission_id = $1 ORDER BY position`, [job.id]);
     if (!images.length || images.some(image => !image.publicId)) throw new Error('No stored receipt to scan.');
     const files = [];
-    for (const image of images) files.push({ buffer: await loadImage(image) });
-    const analysis = await analyze(files, job.receiptType, undefined, { timeoutMs: 180_000 });
-    await completeReceipt(db, job, images, analysis);
+    await timeOcrPhase(timing, 'downloadMs', async () => {
+      for (const image of images) files.push({ buffer: await loadImage(image) });
+    });
+    const analysis = await analyze(files, job.receiptType, undefined, {
+      timeoutMs: rapidOcrBackgroundTimeoutMs(),
+      timing,
+      onImageProgress: metrics => console.info('Background receipt OCR image', { attempt: job.attempts, ...metrics }),
+    });
+    if (analysis.quality.status !== 'GOOD') {
+      console.info('Background receipt OCR skipped', { code: 'OCR_QUALITY_REJECTED' });
+    }
+    await timeOcrPhase(timing, 'saveMs', () => completeReceipt(db, job, images, analysis));
   } catch (error) {
-    console.warn('Background receipt OCR failed', { paymentId: job.id, attempt: job.attempts, code: error.code || error.name });
+    timing.code = error.code || error.name;
     await rescheduleReceipt(db, job);
+  } finally {
+    const { imageTimings, ...totals } = timing;
+    const metrics = { ...totals, attempt: job.attempts, totalMs: performance.now() - started };
+    if (timing.code) console.warn('Background receipt OCR failed', metrics);
+    else console.info('Background receipt OCR', metrics);
   }
   return true;
 }

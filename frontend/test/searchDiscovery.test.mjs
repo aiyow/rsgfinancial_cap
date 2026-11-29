@@ -44,7 +44,7 @@ test('build emits real crawler files and public HTML has content without JavaScr
 
 test('Render sets noindex headers for all non-public application route families', async () => {
   const blueprint = (await readFile(new URL('../../render.yaml', import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
-  for (const route of ['admin', 'super-admin', 'collector', 'resident', 'profile', 'settings', 'notifications', 'register', 'forgot-password', 'reset-password', 'verify-email', 'pending-approval']) {
+  for (const route of ['admin', 'super-admin', 'collector', 'resident', 'profile', 'settings', 'notifications', 'register', 'register/invite', 'forgot-password', 'reset-password', 'verify-email', 'pending-approval']) {
     assert.ok(blueprint.includes(`path: /${route}\n        name: X-Robots-Tag\n        value: noindex, nofollow`))
   }
   for (const route of ['admin', 'collector', 'resident']) assert.ok(blueprint.includes(`path: /${route}/**\n        name: X-Robots-Tag\n        value: noindex, nofollow`))

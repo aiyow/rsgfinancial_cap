@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { analyzeReceipt, destroyReceipt, RECEIPT_TYPES, reconcileReceiptFields, uploadReceipt } from './receipts.js';
+import { runRapidOcrJob } from './rapidOcr.js';
 
 export async function ensureReceiptImagesSchema(client) {
   const result = await client.query("SELECT to_regclass('payment_receipt_images') AS images");
@@ -46,10 +47,22 @@ export function mergeReceiptAnalyses(images, receiptType = 'OTHER') {
 }
 
 export async function analyzeReceiptImages(files, receiptType, analyze = analyzeReceipt, options = {}) {
-  // Process serially to bound OCR memory use on the hosted backend.
-  const images = [];
-  for (const file of files) images.push(await analyze(file.buffer, receiptType, options));
-  return mergeReceiptAnalyses(images, receiptType);
+  async function readImages(receive) {
+    const images = [];
+    for (const [index, file] of files.entries()) {
+      const { timing, onImageProgress } = receive;
+      const passTiming = timing || onImageProgress ? { position: index + 1, total: files.length } : undefined;
+      if (timing) (timing.imageTimings ??= []).push(passTiming);
+      try {
+        images.push(await analyze(file.buffer, receiptType, { ...receive, passTiming }));
+      } finally {
+        onImageProgress?.(passTiming);
+      }
+    }
+    return mergeReceiptAnalyses(images, receiptType);
+  }
+  if (analyze !== analyzeReceipt || options.recognize) return readImages(options);
+  return runRapidOcrJob(recognize => readImages({ ...options, recognize }), options);
 }
 
 export async function cleanupReceiptImages(images, destroy = destroyReceipt) {

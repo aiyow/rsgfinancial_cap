@@ -1,9 +1,12 @@
 import sharp from 'sharp';
-import { createWorker, OEM, PSM } from 'tesseract.js';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { v2 as cloudinary } from 'cloudinary';
+import {
+  MAX_OCR_INPUT_PIXELS, rapidOcrFieldThreshold, rapidOcrSource, receiptOcrError,
+  runRapidOcrJob, scanRapidOcrImage, timeOcrPhase,
+} from './rapidOcr.js';
 
 // Receipts service. Fold the region sections to navigate related code.
 // 1. Receipt file policy
@@ -132,7 +135,7 @@ export function parseReceiptText(text, receiptType = 'OTHER') {
   return { amount: parseAmount(normalized, receiptType === 'OTHER' ? detectReceiptType(normalized) : receiptType), referenceNo: parseReference(normalized), paymentDate: parseDate(normalized) };
 }
 
-// A disagreement between OCR passes needs human review, not a guessed payment value.
+// Disagreements between separate receipt images need human review.
 export function reconcileReceiptFields(candidates) {
   return Object.fromEntries(['amount', 'referenceNo', 'paymentDate'].map((key) => {
     const values = [...new Set(candidates.map((candidate) => candidate[key]).filter((value) => value !== null))];
@@ -147,6 +150,8 @@ export function reconcileReceiptFields(candidates) {
 const MIN_WIDTH = 600;
 const MIN_HEIGHT = 600;
 const BLUR_THRESHOLD = 10;
+export const MAX_RECEIPT_PIXELS = MAX_OCR_INPUT_PIXELS;
+const PSM = { SINGLE_BLOCK: '6', SINGLE_LINE: '7', SPARSE_TEXT: '11' };
 const OCR_LANGUAGE_DIRECTORY = fileURLToPath(new URL('../', import.meta.url));
 const OCR_WORKER_IDLE_MS = 60_000;
 
@@ -154,17 +159,10 @@ let receiptOcrWorker;
 let receiptOcrIdleTimer;
 let receiptOcrQueue = Promise.resolve();
 
-export async function timeReceiptPhase(timing, phase, run) {
-  if (!timing) return run();
-  const start = performance.now();
-  try {
-    return await run();
-  } finally {
-    timing[phase] = (timing[phase] ?? 0) + performance.now() - start;
-  }
-}
+export const timeReceiptPhase = timeOcrPhase;
 
 async function startReceiptOcrWorker() {
+  const { createWorker, OEM } = await import('tesseract.js');
   const { promise, reject } = Promise.withResolvers();
   return Promise.race([promise, createWorker('eng', OEM.LSTM_ONLY, {
     langPath: OCR_LANGUAGE_DIRECTORY,
@@ -221,13 +219,13 @@ function withReceiptOcrWorker(timing, recognize, timeoutMs) {
   return result;
 }
 
-async function imageQuality(buffer) {
-  const metadata = await sharp(buffer).metadata();
-  const width = metadata.width || 0;
-  const height = metadata.height || 0;
-  if (width < MIN_WIDTH || height < MIN_HEIGHT) return { status: "LOW_RESOLUTION", width, height, blurScore: 0 };
+async function imageQuality(source, allowTightCrop) {
+  const { autoOrient: { width, height } } = await source.metadata();
+  if (!allowTightCrop && (width < MIN_WIDTH || height < MIN_HEIGHT)) {
+    return { status: "LOW_RESOLUTION", width, height, blurScore: 0 };
+  }
 
-  const { data } = await sharp(buffer)
+  const { data } = await source.clone()
     .greyscale()
     .resize({ width: Math.min(width, 1200), withoutEnlargement: true })
     .convolve({ width: 3, height: 3, kernel: [0, 1, 0, 1, -4, 1, 0, 1, 0] })
@@ -446,20 +444,140 @@ function mergePageRows(primary, retry) {
   return rows.sort((a, b) => a.bbox.y0 - b.bbox.y0);
 }
 
-async function prepareReceipt(buffer) {
-  const oriented = await sharp(buffer).rotate().flatten({ background: '#ffffff' }).png().toBuffer();
-  return { oriented, quality: await imageQuality(oriented) };
+async function prepareReceipt(buffer, allowTightCrop = false) {
+  try {
+    const source = rapidOcrSource(buffer);
+    return { source, quality: await imageQuality(source, allowTightCrop) };
+  } catch {
+    throw receiptOcrError('OCR_UNREADABLE');
+  }
 }
 
 export async function inspectReceiptQuality(buffer) {
   return (await prepareReceipt(buffer)).quality;
 }
 
-export async function analyzeReceipt(buffer, receiptType = 'OTHER', { timing, timeoutMs } = {}) {
-  const { oriented, quality } = await timeReceiptPhase(timing, 'preprocessMs', () => prepareReceipt(buffer));
-  if (quality.status !== 'GOOD') {
-    return { quality, rawText: '', confidence: null, amount: null, referenceNo: null, paymentDate: null, complete: false };
+export function emptyReceiptAnalysis(quality, warnings = []) {
+  return { quality, rawText: '', confidence: null, amount: null, referenceNo: null, paymentDate: null,
+    detectedReceiptType: null, warnings, additionalReferences: {}, complete: false };
+}
+
+function rapidOcrRows(spans) {
+  const boxes = spans.filter(span => /[\p{L}\p{N}]/u.test(span.text)).map(span => {
+    const xs = span.polygon.map(point => point[0]);
+    const ys = span.polygon.map(point => point[1]);
+    const top = Math.min(...ys);
+    const bottom = Math.max(...ys);
+    return { text: span.text, score: span.score, left: Math.min(...xs), center: (top + bottom) / 2, height: bottom - top };
+  }).sort((a, b) => a.center - b.center || a.left - b.left);
+  const rows = [];
+  for (const box of boxes) {
+    const row = rows.find(item => Math.abs(item.center - box.center) < Math.min(item.height, box.height) / 2);
+    if (row) row.parts.push(box);
+    else rows.push({ center: box.center, height: box.height, parts: [box] });
   }
+  return rows.map(row => ({
+    text: row.parts.sort((a, b) => a.left - b.left).map(part => part.text).join(' '),
+    score: Math.min(...row.parts.map(part => part.score)),
+  }));
+}
+
+export function rapidOcrSpansToText(spans) {
+  return normalizeReceiptText(rapidOcrRows(spans).map(row => row.text).join('\n'));
+}
+
+function assessRapidReceipt(spans, receiptType) {
+  const rows = rapidOcrRows(spans);
+  const rawText = normalizeReceiptText(rows.map(row => row.text).join('\n'));
+  const detectedReceiptType = detectReceiptType(rawText);
+  const parserType = receiptType === 'OTHER' ? detectedReceiptType || receiptType : receiptType;
+  const fields = parseReceiptText(rawText, parserType);
+  const evidence = rows.map(row => ({ ...row, fields: parseReceiptText(row.text, parserType) }));
+  const fieldConfidence = Object.fromEntries(Object.entries(fields).map(([key, value]) => {
+    if (value == null) return [key, null];
+    const exactRow = evidence.find(row => row.fields[key] === value);
+    if (exactRow) return [key, exactRow.score];
+    // Banks can print a label and its value on separate lines.
+    const rowIndex = evidence.findIndex((row, index) => evidence[index + 1] && fieldAnchors[key].test(row.text)
+      && parseReceiptText(row.text + '\n' + evidence[index + 1].text, parserType)[key] === value);
+    return [key, rowIndex < 0 ? null : Math.min(evidence[rowIndex].score, evidence[rowIndex + 1].score)];
+  }));
+  const needsReview = (parserType === 'GOTYME' || detectedReceiptType === 'GOTYME')
+    && Boolean(correctedGoTymeReference(fields.referenceNo));
+  return { rawText, fields, fieldConfidence, detectedReceiptType, needsReview };
+}
+
+const percentConfidence = score => score == null ? null : Number((100 * score).toFixed(2));
+
+function mergeRapidReceipt({ first, retry }, receiptType, quality) {
+  const detectedReceiptType = first.detectedReceiptType || retry?.detectedReceiptType || null;
+  if (receiptType === 'GOTYME' || detectedReceiptType === 'GOTYME') {
+    const corrected = correctedGoTymeReference(first.fields.referenceNo);
+    if (corrected && corrected === retry?.fields.referenceNo) first.fields.referenceNo = corrected;
+    const correctedRetry = correctedGoTymeReference(retry?.fields.referenceNo);
+    if (correctedRetry && correctedRetry === first.fields.referenceNo) retry.fields.referenceNo = correctedRetry;
+  }
+  const fields = {};
+  const fieldConfidence = {};
+  const warnings = [];
+  const threshold = rapidOcrFieldThreshold();
+  for (const key of Object.keys(first.fields)) {
+    const initial = first.fields[key];
+    const alternative = retry?.fields[key] ?? null;
+    const initialScore = first.fieldConfidence[key];
+    const alternateScore = retry?.fieldConfidence[key];
+    const useAlternative = alternative != null && (initial == null || (alternateScore ?? -1) > (initialScore ?? -1));
+    const score = useAlternative ? alternateScore : initialScore;
+    fields[key] = useAlternative ? alternative : initial;
+    fieldConfidence[key] = percentConfidence(score);
+    if (initial != null && alternative != null && initial !== alternative) {
+      warnings.push('OCR found conflicting readings for the ' + fieldLabels[key] + '. Admin must verify the suggested value.');
+    } else if (fields[key] != null && ((score ?? 0) < threshold || score == null
+      || (key === 'referenceNo' && (receiptType === 'GOTYME' || detectedReceiptType === 'GOTYME')
+        && correctedGoTymeReference(fields.referenceNo)))) {
+      warnings.push('OCR could not read the ' + fieldLabels[key] + ' confidently. Admin must verify the suggested value.');
+    }
+  }
+  const confirmationPattern = /\bconfirmation\s+no\.?\s*[:#]?\s*(\d{6,40})/i;
+  const confirmationNo = first.rawText.match(confirmationPattern)?.[1];
+  const retryConfirmationNo = retry?.rawText.match(confirmationPattern)?.[1];
+  const additionalReferences = {};
+  if (confirmationNo && retryConfirmationNo && confirmationNo !== retryConfirmationNo) {
+    warnings.push('OCR found conflicting confirmation numbers. Admin will check the receipt.');
+  } else if (confirmationNo || retryConfirmationNo) {
+    additionalReferences.confirmationNo = confirmationNo || retryConfirmationNo;
+  }
+  return { quality, rawText: first.rawText || retry?.rawText || '', confidence: percentConfidence(first.confidence ?? retry?.confidence),
+    ...fields, fieldConfidence, detectedReceiptType, warnings, additionalReferences,
+    complete: Boolean(fields.amount && fields.referenceNo && fields.paymentDate) };
+}
+
+export async function analyzeReceipt(buffer, receiptType = 'OTHER', options = {}) {
+  const { timing, passTiming = timing, recognize, timeoutMs, allowTightCrop } = options;
+  if (!recognize) {
+    return runRapidOcrJob(read => analyzeReceipt(buffer, receiptType, { ...options, recognize: read }), { timing, timeoutMs });
+  }
+  const { source, quality } = await timeReceiptPhase(timing, 'preprocessMs',
+    () => timeReceiptPhase(passTiming, 'qualityMs', () => prepareReceipt(buffer, allowTightCrop)));
+  if (passTiming) passTiming.quality = quality.status;
+  if (quality.status !== 'GOOD') return emptyReceiptAnalysis(quality);
+  const readings = await scanRapidOcrImage(source, spans => assessRapidReceipt(spans, receiptType), { ...options, passTiming });
+  return timeReceiptPhase(passTiming, 'mergeMs', () => mergeRapidReceipt(readings, receiptType, quality));
+}
+
+// Comparative baseline for the offline OCR benchmark.
+export async function recognizeTesseractText(image) {
+  return withReceiptOcrWorker(undefined, async worker => {
+    await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
+    const { data } = await worker.recognize(image);
+    return normalizeReceiptText(data.text);
+  }, 30_000);
+}
+
+export async function analyzeReceiptWithTesseract(buffer, receiptType = 'OTHER', { timing, timeoutMs, allowTightCrop } = {}) {
+  const { source, quality } = await timeReceiptPhase(timing, 'preprocessMs', () => prepareReceipt(buffer, allowTightCrop));
+  if (quality.status !== 'GOOD') return emptyReceiptAnalysis(quality);
+  const oriented = await timeReceiptPhase(timing, 'preprocessMs', () => source.png().toBuffer());
 
   const fullScale = Math.min(2, 1800 / quality.width, 4096 / quality.height);
   const primaryScale = Math.min(1, fullScale);

@@ -19,11 +19,27 @@ Apply the sign-in migration to an existing database before releasing the updated
 
 Back up the database and run `npm run accounts:migrate-registration-requests` from `backend` before releasing the matching backend and frontend. The migration brings pending Resident accounts into **Admin → Registration Requests**. Admin checks the resident's occupancy record and supplies the verified unit, relationship, and effective date. Tenants can access eligible water statements for usage periods within their tenancy. Staff handle partial periods through the condo office.
 
+### One-time resident registration links
+
+Run `npm run accounts:migrate-resident-invitations` from `backend` before releasing the backend and frontend for this feature. Set the backend's `CLIENT_URL` to the frontend URL used by residents. In **Admin → Unit Directory → View Unit**, generate a link using the verified relationship and assignment start date. Copy it during issuance and share it privately. The first person who opens it and verifies a new email can register for the unit. An unused link expires after 24 hours or when Admin revokes it.
+
+### Resident verification proof and privacy acknowledgment
+
+Before release, have the condo privacy lead approve the registration notice, collection basis, and retention policy. Set `REGISTRATION_PRIVACY_CONTROLLER` and `REGISTRATION_PRIVACY_CONTACT` to the approved condo name and privacy contact. Update the notice version in `backend/services/registrationPrivacy.js` whenever the approved notice changes.
+
+Set `REGISTRATION_PROOF_KEY` to a securely generated 32-byte random key encoded as 64 hex characters. Keep it stable across deployments and back it up separately from PostgreSQL. Existing files cannot be read with a different key. Run ClamAV with current signatures on a private network accessible only to the backend. Set `REGISTRATION_CLAMD_HOST` and `REGISTRATION_CLAMD_PORT`, a `StreamMaxLength` of at least 5 MiB, and enable `AlertExceedsMax` and `AlertEncrypted`. Never expose the scanner port publicly. The backend also uses its existing qpdf installation to validate PDFs.
+
+From `backend`, run `npm run accounts:migrate-registration-proofs` after the registration request and invitation migrations, then run `npm run accounts:proof-preflight`. Test signup and proof review with synthetic files before accepting real documents. Deploy the matching backend and frontend together. New uploads stay in encrypted quarantine while the backend scans them. Admin can view and approve proof after a clean scan. Scanner outages leave applications queued for retry, and failed proofs are deleted. For new approvals from Registration Requests, the assignment starts on the approval date in Asia/Manila.
+
+Approved files remain available in **Admin → Resident Records** until account deletion after unassignment. Rejected files are removed from the live database when Admin rejects the application. The condo's backup retention policy controls when copies in existing backups expire.
+
 ### Super Admin portal
 
-On an existing database, apply the registration migration first, then run `npm run accounts:migrate-super-admin` from `backend`. Set `SUPER_ADMIN_NAME`, `SUPER_ADMIN_EMAIL`, and `SUPER_ADMIN_PASSWORD` in the provisioning environment and run `npm run accounts:provision-super-admin`. Use a named account with its own email address. Remove the provisioning password from the environment after creation. Verify sign-in and delivery of the email code in staging before releasing both portal builds.
+On an existing database, apply the registration migration first, then run `npm run accounts:migrate-super-admin` from `backend`. Set `SUPER_ADMIN_NAME`, `SUPER_ADMIN_EMAIL`, and `SUPER_ADMIN_PASSWORD` alongside the existing seed settings and run `npm run seed`. Use a named account with its own email address. The seed password can be any nonempty password of up to 256 characters. Remove the Super Admin seed password after creation. Verify sign-in and delivery of the email code in staging before releasing both portal builds.
 
 Open **Super Admin → User Management**, **Unit Management**, or **Activity Log** for access administration. The portal also includes Dashboard, Notifications, Financial Reports, and Water Analytics. Admin continues to review resident registrations and handle billing. Existing Admin accounts keep their roles.
+
+For local Super Admin testing, set `SUPER_ADMIN_LOCAL_PASSWORD_ONLY=true` in `backend/.env` and restart the backend. Only the account in `SUPER_ADMIN_EMAIL` can use password-only sign-in from localhost. Set it back to `false` and restart to restore the email code at the next sign-in. Super Admin sign-in in production uses the usual verification flow.
 
 Sign-in codes use the existing `SMTP_*` settings. Confirm that email delivery works and that enabled accounts can access their registered inboxes before rollout. Sign in with a test account in a new browser, verify the emailed code, and select **Trust this device for 15 days**. Sign out and sign back in with the same browser, then repeat in a separate browser to check that it receives its own code.
 
@@ -385,7 +401,7 @@ Backend commands, run from `backend`:
 npm run dev       # Start with automatic restart
 npm start         # Start normally
 npm run db:init   # Create schema and apply migrations on a fresh database
-npm run seed      # Create configured Admin and Collector accounts
+npm run seed      # Create configured staff accounts, including optional Super Admin
 npm test          # Run backend tests
 npm run data:import-history # Import historical analytics workbook data
 npm run receipts:migrate-cloudinary # Move local receipt files to Cloudinary

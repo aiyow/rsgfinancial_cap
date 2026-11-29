@@ -55,6 +55,7 @@ const navigationByRole = {
     ],
     manage: [
       { label: 'Registration Requests', to: '/admin/registration-requests', icon: Users },
+      { label: 'Resident Records', to: '/admin/resident-records', icon: UserRound },
       { label: 'SOA Template', to: '/admin/soa-template', icon: BookOpen },
       { label: 'Notifications', to: '/notifications', icon: Bell },
     ],

@@ -14,7 +14,7 @@ export default function PendingApproval() {
         <div className="verify-icon-wrap"><Clock3 className="text-amber-600" size={29} aria-hidden="true" /></div>
         <h1 className="mt-4 text-xl font-black text-slate-900">Account awaiting approval</h1>
         <p className="mt-3 text-sm leading-6 text-slate-600">Your account has been submitted for Admin review.{email && <> Email: <strong>{email}</strong>.</>}</p>
-        <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-left"><p className="text-sm font-black text-amber-950">Waiting for Admin approval</p><p className="mt-1 text-sm leading-6 text-amber-900">An Admin will review your account. You can sign in after approval.</p></div>
+        <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-left"><p className="text-sm font-black text-amber-950">Waiting for Admin approval</p><p className="mt-1 text-sm leading-6 text-amber-900">Your uploaded proof is scanned in the background before Admin review. You can sign in after approval.</p></div>
 
         <Link to="/login" className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700 shadow-sm transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800"><ArrowLeft size={17} />Return to sign in</Link>
       </section>

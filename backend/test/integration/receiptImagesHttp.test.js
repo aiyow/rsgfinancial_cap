@@ -14,6 +14,7 @@ import paymentRoutes from '../../routes/paymentRoutes.js';
 import errorHandler from '../../middleware/errorHandler.js';
 import { analyzeReceiptImages, ensureReceiptImagesSchema, receiptHash } from '../../services/receiptBatches.js';
 import { processReceiptOcrJob } from '../../services/receiptOcrQueue.js';
+import { closeRapidOcrWorker } from '../../services/rapidOcr.js';
 
 // Real SQL, migrations, authentication, multipart validation and OCR. Only the
 // database connection and Cloudinary transport are replaced. No live data is used.
@@ -111,7 +112,9 @@ test('receipt migration and HTTP flow preserve legacy data, image privacy, dupli
     assert.equal(poor.status, 422); assert.equal(poor.data.analysis.quality.imagePosition, 2); assert.equal(uploaded, 0);
 
     const workerMessages = t.mock.method(Worker.prototype, 'postMessage');
-    const scans = () => workerMessages.mock.calls.filter(({ arguments: [message] }) => message?.action === 'recognize').length;
+    const diagnostics = t.mock.method(console, 'info');
+    const scans = () => diagnostics.mock.calls.filter(({ arguments: [message, data] }) =>
+      message === 'Receipt OCR preview' && data.recognitionMs > 0).length;
     const preview = await upload([first, second], { preview: true });
     assert.equal(preview.status, 200, JSON.stringify(preview.data));
     const previewScans = scans();
@@ -128,33 +131,23 @@ test('receipt migration and HTTP flow preserve legacy data, image privacy, dupli
     assert.deepEqual(submitted.data.analysis, preview.data.analysis);
     assert.equal(scans(), scansBeforeSubmit);
 
-    const pageWidths = () => workerMessages.mock.calls.flatMap(({ arguments: [message] }) => message?.action === 'recognize'
-      ? [Buffer.from(message.payload.image).readUInt32BE(16)].filter(width => width >= 1080) : []);
     const largeReceipt = async text => sharp(await makeReceipt(text)).resize({ width: 1080 }).png().toBuffer();
     const completeText = 'GCash Express Send\nAmount PHP 700.00\nReference No. 1234567890123\nNov 19, 2026';
-    workerMessages.mock.resetCalls();
     const native = await upload([await largeReceipt(completeText)], { preview: true, type: 'GCASH' });
     assert.equal(native.status, 200, JSON.stringify(native.data));
     assert.deepEqual([native.data.analysis.amount, native.data.analysis.referenceNo, native.data.analysis.paymentDate],
       [700, '1234567890123', '2026-11-19']);
-    assert.deepEqual(pageWidths(), [1080]);
-    assert.equal(scans(), 1);
 
-    workerMessages.mock.resetCalls();
     const fallback = await upload([await largeReceipt(completeText.replace('Reference No. 1234567890123\n', ''))], { preview: true, type: 'GCASH' });
     assert.equal(fallback.status, 200, JSON.stringify(fallback.data));
     assert.deepEqual([fallback.data.analysis.amount, fallback.data.analysis.referenceNo, fallback.data.analysis.paymentDate],
       [700, null, '2026-11-19']);
-    assert.deepEqual(pageWidths(), [1080, 1800]);
 
-    workerMessages.mock.resetCalls();
     const missingReference = 'GCash Express Send\nAmount PHP 700.00\nNov 19, 2026\nReference No.';
     const cropped = await upload([await largeReceipt(missingReference)], { preview: true, type: 'GCASH' });
     assert.equal(cropped.status, 200, JSON.stringify(cropped.data));
     assert.deepEqual([cropped.data.analysis.amount, cropped.data.analysis.referenceNo, cropped.data.analysis.paymentDate],
       [700, null, '2026-11-19']);
-    assert.deepEqual(pageWidths(), [1080]);
-    assert.equal(scans(), 2);
 
     const goTymeText = 'GoTyme Bank\nTransfer complete\nAmount sent PHP 720.00\nReference No. IT123456789\nNov 19, 2026';
     const goTyme = await upload([await largeReceipt(goTymeText)], { preview: true, type: 'GOTYME' });
@@ -248,10 +241,21 @@ test('receipt migration and HTTP flow preserve legacy data, image privacy, dupli
     const imageAnalyses = (await db.query('SELECT ocr_analysis FROM payment_receipt_images WHERE payment_submission_id=$1 ORDER BY position', [queuedId])).rows;
     assert.equal(imageAnalyses.length, 2);
     assert.ok(imageAnalyses.every(row => row.ocr_analysis.amount === 600));
-    workerMessages.mock.restore();
+    assert.equal(workerMessages.mock.calls.filter(({ arguments: [message] }) => message?.action === 'recognize').length, 0);
 
-    const failedJob = await upload([await makeReceipt('GCash\nAmount PHP 12.00\nNov 12, 2026', 'Unavailable storage')]);
+    const unavailableImage = await makeReceipt('GCash\nAmount PHP 12.00\nNov 12, 2026', 'Unavailable worker');
+    await closeRapidOcrWorker();
+    process.env.RAPIDOCR_PYTHON = 'missing-ocr-python-fixture';
+    const unavailable = await upload([unavailableImage], { preview: true });
+    assert.equal(unavailable.status, 200);
+    assert.equal(unavailable.data.analysis.complete, false);
+    assert.equal(unavailable.data.analysis.quality.status, 'GOOD');
+    assert.equal(unavailable.data.analysis.amount, null);
+    assert.ok(diagnostics.mock.calls.some(({ arguments: [message, data] }) =>
+      message === 'Receipt OCR preview' && data.code === 'OCR_WORKER_ERROR'));
+    const failedJob = await upload([unavailableImage]);
     assert.equal(failedJob.status, 201, JSON.stringify(failedJob.data));
+    assert.equal(failedJob.data.ocrStatus, 'QUEUED');
     for (const status of ['QUEUED', 'QUEUED', 'FAILED']) {
       await db.query("UPDATE payment_submissions SET ocr_available_at=NOW() WHERE id=$1", [failedJob.data.paymentId]);
       assert.equal(await processReceiptOcrJob({ loadImage: async () => { throw Error('Fixture storage error'); } }), true);
@@ -269,9 +273,10 @@ test('receipt migration and HTTP flow preserve legacy data, image privacy, dupli
     t.diagnostic('PASS older-client submission, deletion rules and multi-image cleanup');
   } finally {
     if (server) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+    await closeRapidOcrWorker();
     pool.query = original.query; pool.connect = original.connect; globalThis.fetch = original.fetch;
     cloudinary.uploader.upload_stream = original.upload; cloudinary.uploader.destroy = original.destroy;
-    for (const key of ['JWT_SECRET', 'CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET']) {
+    for (const key of ['JWT_SECRET', 'CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET', 'RAPIDOCR_PYTHON']) {
       if (environment[key] == null) delete process.env[key]; else process.env[key] = environment[key];
     }
     await db.close(); await pool.end();
