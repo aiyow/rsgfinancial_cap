@@ -15,6 +15,8 @@ import { writeAuditLog } from "../services/audit.js";
 
 import { regeneratePrescriptiveRecommendations } from "../services/analytics.js";
 import { createUserNotifications } from "../services/notifications.js";
+import { currentAssignmentSql, ownerUnitAccessSql, residentBillAccessSql, residentPaymentAccessSql,
+  tenantWaterPaymentDetails } from "../services/residentAccess.js";
 import {
   createPaymentAllocations,
   previewPaymentAllocations,
@@ -74,7 +76,8 @@ const manualPaymentSchema = z.object({
 const paymentApplicationSql = `COALESCE((SELECT ROUND(SUM(pa.amount_applied), 2) FROM payment_applications pa WHERE pa.payment_submission_id = ps.id), 0)`;
 const unitAdvanceSql = `COALESCE((SELECT ROUND(SUM(up.verified_amount - COALESCE((SELECT SUM(upa.amount_applied) FROM payment_applications upa WHERE upa.payment_submission_id = up.id), 0)), 2)
   FROM payment_submissions up WHERE up.unit_id = ps.unit_id AND up.review_status = 'APPROVED'), 0)`;
-const paymentSelect = `SELECT ps.id, ps.official_receipt_no AS "officialReceiptNo", ps.target_unit_bill_id AS "targetBillId", ps.submitted_by AS "submittedBy",
+const paymentSelect = viewer => `SELECT ${viewer ? `${ownerUnitAccessSql(viewer, 'ps.unit_id')} AS "ownerAccess",` : ''}
+  ps.id, ps.official_receipt_no AS "officialReceiptNo", ps.target_unit_bill_id AS "targetBillId", ps.submitted_by AS "submittedBy",
   ps.payment_purpose AS "paymentPurpose", ${chargePaymentsSql} AS "chargePayments",
   COALESCE((SELECT jsonb_agg(jsonb_build_object('chargeType',a.charge_type,'allocatedAmount',a.allocated_amount,'invoiceNumber',a.invoice_number,
     'appliedAmount',COALESCE((SELECT SUM(x.amount_applied) FROM payment_applications x WHERE x.charge_allocation_id=a.id),0)))
@@ -110,9 +113,23 @@ const paymentSelect = `SELECT ps.id, ps.official_receipt_no AS "officialReceiptN
 function paymentAccess(req, params, conditions) {
   if (req.user.role === "RESIDENT") {
     params.push(req.user.id);
-    conditions.push(`EXISTS (SELECT 1 FROM unit_assignments access
-      WHERE access.unit_id = ps.unit_id AND access.user_id = $${params.length} AND access.end_date IS NULL)`);
+    const viewer = `$${params.length}`;
+    conditions.push(residentPaymentAccessSql(viewer));
+    return viewer;
   } else if (req.user.role === "COLLECTOR") conditions.push("ps.review_status = 'APPROVED'");
+}
+
+function presentPayment({ ownerAccess, ...payment }) {
+  if (ownerAccess !== false) return payment;
+  const chargePayments = tenantWaterPaymentDetails(payment.chargePayments);
+  const water = chargePayments.WATER;
+  water.hasPendingPayment = payment.reviewStatus === 'PENDING';
+  const paymentStatus = !payment.targetBillId ? 'ADVANCE'
+    : Number(water.remainingBalance) <= 0 ? 'PAID'
+      : Number(water.approvedAmount) > 0 ? 'PARTIAL' : 'UNPAID';
+  return { ...payment, chargePayments, unitAdvanceBalance: null, billTotal: water.billedAmount,
+    approvedTotal: water.approvedAmount, remainingBalance: water.remainingBalance,
+    residentName: payment.submittedByName, paymentStatus };
 }
 
 async function residentBill(id, userId, client = pool) {
@@ -123,8 +140,7 @@ async function residentBill(id, userId, client = pool) {
       , ${chargePaymentsSql} AS "chargePayments"
      FROM unit_bills b
      WHERE b.id = $1 AND b.published_at IS NOT NULL
-       AND EXISTS (SELECT 1 FROM unit_assignments a
-         WHERE a.unit_id = b.unit_id AND a.user_id = $2 AND a.end_date IS NULL)`,
+       AND ${residentBillAccessSql('$2')}`,
     [id, userId],
   );
   return result.rows[0];
@@ -329,7 +345,7 @@ router.get("/credits", allowRoles("ADMIN", "RESIDENT"), async (req, res, next) =
     if (req.user.role === "RESIDENT") {
       params.push(req.user.id);
       conditions.push(`EXISTS (SELECT 1 FROM unit_assignments access
-        WHERE access.unit_id = u.id AND access.user_id = $1 AND access.end_date IS NULL)`);
+        WHERE access.unit_id = u.id AND access.user_id = $1 AND ${currentAssignmentSql('access')})`);
     }
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const result = await pool.query(
@@ -339,6 +355,7 @@ router.get("/credits", allowRoles("ADMIN", "RESIDENT"), async (req, res, next) =
         COALESCE(SUM(a.allocated_amount - COALESCE((SELECT SUM(x.amount_applied) FROM payment_applications x WHERE x.charge_allocation_id=a.id),0)) FILTER(WHERE a.charge_type='ASSOCIATION_DUES'),0) AS "associationAdvance"
        FROM units u
        LEFT JOIN payment_submissions ps ON ps.unit_id = u.id AND ps.review_status = 'APPROVED'
+         ${params.length ? `AND ${residentPaymentAccessSql('$1')}` : ''}
        LEFT JOIN payment_charge_allocations a ON a.payment_submission_id=ps.id
        ${where}
        GROUP BY u.id, u.unit_number
@@ -450,7 +467,7 @@ router.get("/", async (req, res, next) => {
   try {
     const params = [];
     const conditions = [];
-    paymentAccess(req, params, conditions);
+    const viewer = paymentAccess(req, params, conditions);
     if (req.query.status) {
       const status = String(req.query.status).toUpperCase();
       if (!["PENDING", "APPROVED", "REJECTED"].includes(status)) return res.status(400).json({ message: "Invalid payment status filter." });
@@ -458,8 +475,8 @@ router.get("/", async (req, res, next) => {
       conditions.push(`ps.review_status = $${params.length}`);
     }
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
-    const result = await pool.query(`${paymentSelect} ${where} ORDER BY ps.submitted_at DESC`, params);
-    return res.json({ payments: result.rows });
+    const result = await pool.query(`${paymentSelect(viewer)} ${where} ORDER BY ps.submitted_at DESC`, params);
+    return res.json({ payments: result.rows.map(presentPayment) });
   } catch (error) { return next(error); }
 });
 
@@ -486,7 +503,7 @@ router.patch('/:id/invoice-references', allowRoles('ADMIN', 'COLLECTOR'), requir
     await writeAuditLog({ client, actorUserId: req.user.id, entityName: 'PAYMENT_SUBMISSION', entityId: req.resourceId,
       action: 'EDIT_INVOICES', oldValues: { invoices: before }, newValues: { invoices: (await client.query('SELECT charge_type AS "chargeType",invoice_number AS "invoiceNumber" FROM payment_charge_allocations WHERE payment_submission_id=$1 ORDER BY charge_type', [req.resourceId])).rows } });
     await client.query('COMMIT');
-    const result = await pool.query(`${paymentSelect} WHERE ps.id=$1`, [req.resourceId]);
+    const result = await pool.query(`${paymentSelect()} WHERE ps.id=$1`, [req.resourceId]);
     return res.json({ message: 'Issued invoice references saved.', payment: result.rows[0] });
   } catch (error) { if (client) await client.query('ROLLBACK').catch(() => {}); return next(error); }
   finally { client?.release(); }
@@ -540,10 +557,10 @@ router.get("/:id", requireId, async (req, res, next) => {
   try {
     const params = [req.resourceId];
     const conditions = ["ps.id = $1"];
-    paymentAccess(req, params, conditions);
-    const result = await pool.query(`${paymentSelect} WHERE ${conditions.join(" AND ")}`, params);
+    const viewer = paymentAccess(req, params, conditions);
+    const result = await pool.query(`${paymentSelect(viewer)} WHERE ${conditions.join(" AND ")}`, params);
     if (!result.rows[0]) return res.status(404).json({ message: "Payment submission not found." });
-    return res.json({ payment: result.rows[0] });
+    return res.json({ payment: presentPayment(result.rows[0]) });
   } catch (error) { return next(error); }
 });
 

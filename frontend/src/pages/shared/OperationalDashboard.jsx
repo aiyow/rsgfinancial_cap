@@ -202,7 +202,7 @@ export default function OperationalDashboard({ role }) {
   const actions = roleIsAdmin
     ? [
       { title: 'Payment verification', value: metrics.pendingPayments || 0, description: 'Payment proof(s) waiting for review', to: '/admin/payments', icon: ReceiptText },
-      { title: 'Pending account verification', value: metrics.pendingAccountVerifications || 0, description: 'Account(s) awaiting approval', to: '/admin/users', icon: UserRoundCheck },
+      { title: 'Registration requests', value: metrics.pendingAccountVerifications || 0, description: 'Resident applications awaiting review', to: '/admin/registration-requests', icon: UserRoundCheck },
       { title: 'Overdue SOAs', value: metrics.overdueBills || 0, description: 'Account(s) still have a balance', to: '/admin/soa', icon: AlertTriangle },
       { title: 'Water recommendations', value: metrics.openRecommendations || 0, description: `${metrics.highPriorityRecommendations || 0} high priority`, to: '/admin/analytics', icon: Gauge },
     ]

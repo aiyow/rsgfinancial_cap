@@ -34,6 +34,9 @@ const tooManyAttempts = {
 };
 
 function accountStatus(user) {
+  if (user.approvalStatus === 'REJECTED') {
+    return { code: 'REGISTRATION_REJECTED', message: 'Your registration was not approved. You can register again with the same email.' };
+  }
   if (!user.isActive) return { message: 'This account has been deactivated.' };
   if (user.approvalStatus !== 'APPROVED') {
     return {

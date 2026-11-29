@@ -64,7 +64,9 @@ router.get("/", async (req, res, next) => {
     const statusClause = unreadOnly ? " AND read_at IS NULL" : "";
     const [notifications, unread, total] = await Promise.all([
       pool.query(
-        `SELECT id, notification_type AS "type", title, message, href,
+        `SELECT id, notification_type AS "type", title, message,
+           CASE WHEN notification_type='ACCOUNT_APPROVAL' AND href='/admin/users'
+             THEN '/admin/registration-requests' ELSE href END AS href,
           read_at AS "readAt", created_at AS "createdAt"
          FROM user_notifications
          WHERE recipient_user_id = $1${statusClause}

@@ -10,6 +10,7 @@ import nodemailer from 'nodemailer';
 import pool from '../../config/db.js';
 import authRoutes from '../../routes/authRoutes.js';
 import userRoutes from '../../routes/userRoutes.js';
+import residentRegistrationRoutes from '../../routes/residentRegistrationRoutes.js';
 import errorHandler from '../../middleware/errorHandler.js';
 import { registrationHash, cleanupRegistrationData } from "../../services/accounts.js";
 import { hashVerificationToken } from "../../services/email.js";
@@ -33,7 +34,10 @@ test('email-first signup, durable limits, one-time verification and separate app
    CREATE UNIQUE INDEX fixture_email_unique ON users(LOWER(email));
    CREATE TABLE user_notifications(id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,recipient_user_id BIGINT REFERENCES users,
     notification_type TEXT,title TEXT,message TEXT,href TEXT,dedupe_key TEXT,UNIQUE(recipient_user_id,dedupe_key));
-   CREATE TABLE unit_assignments(id BIGINT,user_id BIGINT);
+   CREATE TABLE units(id BIGINT PRIMARY KEY, unit_number TEXT NOT NULL);
+   INSERT INTO units VALUES (10,'305'),(11,'402');
+   CREATE TABLE unit_assignments(id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,user_id BIGINT REFERENCES users(id),
+     unit_id BIGINT REFERENCES units(id),relationship_type TEXT,start_date DATE,end_date DATE,is_primary_payer BOOLEAN);
    CREATE TABLE audit_logs(context JSONB,actor_user_id BIGINT,actor_name_snapshot TEXT,actor_role_snapshot TEXT,entity_name TEXT,entity_id BIGINT,action TEXT,old_values JSONB,new_values JSONB,remarks TEXT);`);
   await setup.query((await readFile(new URL('../../database/migrations/039_registration_email_otp.sql',import.meta.url),'utf8')).replaceAll('public.',''));
   await setup.query((await readFile(new URL('../../database/migrations/048_login_verification.sql',import.meta.url),'utf8')).replaceAll('public.',''));
@@ -42,13 +46,15 @@ test('email-first signup, durable limits, one-time verification and separate app
    (1,'Fixture Admin','admin@example.invalid',$1,'ADMIN','APPROVED',TRUE),
    (2,'Verified Pending','pending@example.invalid',$1,'RESIDENT','PENDING',TRUE),
    (3,'Legacy Pending','legacy@example.invalid',$1,'RESIDENT','PENDING',FALSE)`,[hash]);
+  await setup.query(await readFile(new URL('../../database/migrations/052_resident_registration_requests.sql',import.meta.url),'utf8'));
   process.env.JWT_SECRET='isolated-signup-secret';
   Object.assign(process.env,{SMTP_HOST:'smtp.invalid',SMTP_USER:'fixture',SMTP_PASSWORD:'fixture',SMTP_FROM:'fixture@example.invalid'});
   nodemailer.createTransport=()=>({async sendMail(message){if(failMail)throw new Error('Simulated delivery failure');mail.push(message);}});
   async function scoped(){const client=await fixtures.connect();assert.equal((await client.query('SELECT current_schema() AS schema')).rows[0].schema,schema);return client;}
   pool.query=async(sql,values)=>{const c=await scoped();try{return await c.query(sql,values);}finally{c.release();}};
   pool.connect=async()=>{const c=await scoped();return{query(sql,values){if(failNotifications&&sql.includes('INSERT INTO user_notifications'))throw Object.assign(new Error('Simulated notification failure'),{status:503});return c.query(sql,values);},release(){c.release();}};};
-  const app=express();app.use(express.json());app.use('/api/auth',authRoutes);app.use('/api/users',userRoutes);app.use(errorHandler);
+  const app=express();app.use(express.json());app.use('/api/auth',authRoutes);app.use('/api/users',userRoutes);
+  app.use('/api/registration-requests',residentRegistrationRoutes);app.use(errorHandler);
   server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
   async function request(path,body,token,method=body?'POST':'GET'){
    const response=await fetch(`http://127.0.0.1:${server.address().port}/api/${path}`,{method,headers:{'Content-Type':'application/json',...(token?{Authorization:`Bearer ${token}`}:{})},...(body?{body:JSON.stringify(body)}:{})});
@@ -56,7 +62,7 @@ test('email-first signup, durable limits, one-time verification and separate app
   }
   const send=email=>request('auth/register/send-otp',{email});
   const verify=(email,id,otp)=>request('auth/register/verify-otp',{email,challengeId:id,otp});
-  const details=(email,registrationToken)=>({firstName:'Signup',middleInitial:'JP.',lastName:'Fixture',email,password:'StrongPass7!xy',registrationToken});
+  const details=(email,registrationToken)=>({firstName:'Signup',middleInitial:'JP.',lastName:'Fixture',email,password:'StrongPass7!xy',registrationToken,requestedUnitId:10});
   const register=(email,token)=>request('auth/register',details(email,token));
   const code=()=>mail.at(-1).text.match(/code is: (\d{6})/)[1];
   async function signIn(email,password){
@@ -82,17 +88,30 @@ test('email-first signup, durable limits, one-time verification and separate app
    assert.equal((await setup.query('SELECT attempts FROM registration_challenges WHERE email=$1',[email])).rows[0].attempts,1);
    assert.equal((await verify('different@example.invalid',sent.data.challengeId,code())).status,400);
    const verified=await verify(email,sent.data.challengeId,code());assert.equal(verified.status,200);const token=verified.data.registrationToken;
+   assert.deepEqual(verified.data.units,[{id:'10',unitNumber:'305'},{id:'11',unitNumber:'402'}]);
    assert.equal(await count(email),0);assert.equal((await verify(email,sent.data.challengeId,code())).status,400);
    assert.equal((await register('different@example.invalid',token)).status,403);
    const saved=await register(email,token);assert.equal(saved.status,201,JSON.stringify(saved.data));assert.equal(saved.data.user.emailVerified,true);assert.equal(saved.data.user.approvalStatus,'PENDING');
    assert.equal(saved.data.token,undefined);assert.equal((await register(email,token)).status,403);assert.equal(await count(email),1);
    assert.equal((await setup.query('SELECT COUNT(*)::int AS n FROM registration_challenges WHERE email=$1',[email])).rows[0].n,0);
-   assert.equal((await setup.query('SELECT COUNT(*)::int AS n FROM user_notifications WHERE dedupe_key=$1',[`account-approval:${saved.data.user.id}`])).rows[0].n,1);
+   const queue=await request('registration-requests',undefined,adminToken);
+   const signup=queue.data.requests.find(row=>row.userId===saved.data.user.id);
+   assert.equal(signup.requestedUnitNumber,'305');
+   assert.equal(queue.data.requests.find(row=>row.userId==='2').requestedUnitId,null);
+   assert.equal((await setup.query('SELECT COUNT(*)::int AS n FROM user_notifications WHERE dedupe_key=$1',[`account-approval:request:${signup.id}`])).rows[0].n,1);
    const pendingLogin=await request('auth/login',{email,password:'StrongPass7!xy'});assert.equal(pendingLogin.status,403);assert.equal(pendingLogin.data.code,'ACCOUNT_APPROVAL_REQUIRED');
    const forgedPendingSession=jwt.sign({id:saved.data.user.id,authVersion:0},process.env.JWT_SECRET);
    assert.equal((await request('auth/me',undefined,forgedPendingSession)).status,401);
    assert.equal((await request('auth/forgot-password',{email})).status,403);
-   assert.equal((await request(`users/${saved.data.user.id}`,{approvalStatus:'APPROVED'},adminToken,'PATCH')).status,200);
+   assert.equal((await request(`users/${saved.data.user.id}`,{approvalStatus:'APPROVED'},adminToken,'PATCH')).status,400);
+   const decision={unitId:11,relationshipType:'TENANT',effectiveDate:'2026-01-01'};
+   const approve=(body)=>request(`registration-requests/${signup.id}/approve`,body,adminToken);
+   assert.equal((await approve({...decision,unitId:999})).status,409);
+   assert.equal((await setup.query('SELECT approval_status FROM users WHERE id=$1',[signup.userId])).rows[0].approval_status,'PENDING');
+   const reviewed=await Promise.all([approve(decision),approve(decision)]);
+   assert.deepEqual(reviewed.map(item=>item.status).sort(),[200,409]);
+   const assignments=(await setup.query('SELECT unit_id,is_primary_payer FROM unit_assignments WHERE user_id=$1',[signup.userId])).rows;
+   assert.deepEqual(assignments,[{unit_id:'11',is_primary_payer:false}]);
    const login=await signIn(email,'StrongPass7!xy');assert.equal(login.status,200);assert.equal((await request('auth/me',undefined,login.data.token)).status,200);
   });
   await t.test('legacy email links and verified pending accounts cannot bypass Admin approval',async()=>{
@@ -104,6 +123,22 @@ test('email-first signup, durable limits, one-time verification and separate app
    assert.equal((await request('auth/login',{email:'legacy@example.invalid',password:'LegacyAdmin7!xy'})).status,403);
    assert.equal((await signIn('admin@example.invalid','LegacyAdmin7!xy')).status,200);
    assert.equal((await send('first@example.invalid')).status,409);
+  });
+  await t.test('rejected residents can reapply with the same email and a fresh request',async()=>{
+   await resetLimits();
+   const email='legacy@example.invalid';
+   const original=(await request('registration-requests',undefined,adminToken)).data.requests.find(row=>row.email===email);
+   assert.equal((await request(`registration-requests/${original.id}/reject`,{reason:'Residence not confirmed'},adminToken)).status,200);
+   const denied=await request('auth/login',{email,password:'LegacyAdmin7!xy'});
+   assert.equal(denied.data.code,'REGISTRATION_REJECTED');
+   assert.equal((await request('registration-requests',undefined,adminToken)).data.requests.some(row=>row.id===original.id),false);
+   const saved=await register(email,await ready(email));
+   assert.equal(saved.status,201);
+   assert.equal(saved.data.user.id,original.userId);
+   const fresh=(await request('registration-requests',undefined,adminToken)).data.requests.find(row=>row.email===email);
+   assert.notEqual(fresh.id,original.id);
+   const history=await setup.query("SELECT remarks FROM audit_logs WHERE entity_id=$1 AND action='REJECT'",[original.id]);
+   assert.equal(history.rows[0].remarks,'Residence not confirmed');
   });
   await t.test('cooldown, resend invalidation, five attempts, code expiry and grant expiry',async()=>{
    await resetLimits();const email='limits@example.invalid';let sent=await send(email);const old=code(),oldId=sent.data.challengeId;const before=mail.length;

@@ -24,10 +24,10 @@ await context.route('**/api/**',async route=>{
  }
  if(path==='/api/auth/register/verify-otp'){
   if(body.otp!=='012345')return json(route,{message:'Incorrect code. 4 attempts remaining.'},400)
-  state.verified=true;return json(route,{registrationToken:'t'.repeat(43),expiresAt:new Date(Date.now()+(state.mode==='expired'? -1000:600000)).toISOString()})
+  state.verified=true;return json(route,{registrationToken:'t'.repeat(43),expiresAt:new Date(Date.now()+(state.mode==='expired'? -1000:600000)).toISOString(),units:[{id:'10',unitNumber:'305'}]})
  }
  if(path==='/api/auth/register'){
-  assert.equal(state.verified,true);assert.equal(body.registrationToken,'t'.repeat(43));assert.equal(body.email,'resident@example.invalid')
+  assert.equal(state.verified,true);assert.equal(body.registrationToken,'t'.repeat(43));assert.equal(body.email,'resident@example.invalid');assert.equal(body.requestedUnitId,10)
   if(state.mode==='stale-grant')return json(route,{message:'Verify your email before creating an account. Your verification may have expired.'},403)
   state.completed++;return json(route,{user:{email:body.email,approvalStatus:'PENDING',emailVerified:true}},201)
  }
@@ -36,7 +36,7 @@ await context.route('**/api/**',async route=>{
 async function load(){await page.evaluate(()=>{try{sessionStorage.removeItem('condo_registration_verification')}catch{}});await page.goto(process.env.FRONTEND_URL||'http://localhost:5173/register');await page.getByLabel('Email address',{exact:true}).waitFor()}
 async function send(){await page.getByLabel('Email address',{exact:true}).fill('Resident@Example.Invalid');await page.getByRole('button',{name:'Send verification code',exact:true}).click();await page.getByLabel('Verification code',{exact:true}).waitFor()}
 async function verify(){await page.getByLabel('Verification code',{exact:true}).fill('012345');await page.getByRole('button',{name:'Verify email',exact:true}).click();await page.getByLabel('First name',{exact:true}).waitFor()}
-async function fillDetails(){await page.getByLabel('First name',{exact:true}).fill('Jane');await page.getByLabel('Last name',{exact:true}).fill('Doe');await page.getByLabel('MI (optional)',{exact:true}).fill('JP.');await page.getByLabel('Password',{exact:true}).fill('StrongPass7!xy');await page.getByLabel('Confirm password',{exact:true}).fill('StrongPass7!xy')}
+async function fillDetails(){await page.getByLabel('First name',{exact:true}).fill('Jane');await page.getByLabel('Last name',{exact:true}).fill('Doe');await page.getByLabel('MI (optional)',{exact:true}).fill('JP.');await page.getByLabel('Requested unit',{exact:true}).selectOption('10');await page.getByLabel('Password',{exact:true}).fill('StrongPass7!xy');await page.getByLabel('Confirm password',{exact:true}).fill('StrongPass7!xy')}
 try{
  reset();await load();assert.equal(await page.getByLabel('Password',{exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Create account',exact:true}).count(),0)
  await page.screenshot({path:`${output}/email-desktop.png`});await send();assert.equal(state.completed,0);assert.equal(await page.getByRole('button',{name:/Resend in/}).isDisabled(),true)

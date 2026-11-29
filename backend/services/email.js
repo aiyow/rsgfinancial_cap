@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import nodemailer from 'nodemailer';
 import { saveDeliveryOutcomes } from './audit.js';
 import pool from '../config/db.js';
+import { assignmentBillAccessSql, ownerUnitAccessSql, residentBillAccessSql } from './residentAccess.js';
 import {
   billAppliedSql,
   billTotalSql,
@@ -429,13 +430,14 @@ export async function deliverSoaEmailNotifications(deliveryIds) {
       b.id AS "billId", b.unit_number_snapshot AS "unitNumber",
       b.period_start_snapshot AS "periodStart", b.period_end_snapshot AS "periodEnd",
       b.due_date_snapshot AS "dueDate",
-      ${chargePaymentsSql} AS "chargePayments", CASE WHEN EXISTS(SELECT 1 FROM unit_assignments owner
-        WHERE owner.unit_id=b.unit_id AND owner.user_id=d.recipient_user_id AND owner.end_date IS NULL
-        AND owner.start_date <= (NOW() AT TIME ZONE 'Asia/Manila')::date AND owner.relationship_type='OWNER') THEN 'OWNER' ELSE 'TENANT' END AS "relationshipType",
+      ${chargePaymentsSql} AS "chargePayments",
+      CASE WHEN ${ownerUnitAccessSql('d.recipient_user_id', 'b.unit_id')} THEN 'OWNER' ELSE 'TENANT' END AS "relationshipType",
       GREATEST(${billTotalSql} - ${billAppliedSql}, 0) AS "remainingBalance"
      FROM soa_email_deliveries d
      JOIN unit_bills b ON b.id = d.unit_bill_id
-     WHERE d.id = ANY($1::bigint[]) AND d.email_type = 'PUBLICATION' AND d.status = 'PENDING' AND b.published_at IS NOT NULL`,
+     JOIN users usr ON usr.id=d.recipient_user_id AND LOWER(BTRIM(usr.email))=LOWER(BTRIM(d.recipient_email))
+     WHERE d.id = ANY($1::bigint[]) AND d.email_type = 'PUBLICATION' AND d.status = 'PENDING' AND b.published_at IS NOT NULL
+       AND usr.is_active=TRUE AND usr.approval_status='APPROVED' AND ${residentBillAccessSql('usr.id')}`,
     [ids],
   );
 
@@ -508,11 +510,10 @@ async function eligibleRecipients(database, today) {
      FROM unit_bills b
      JOIN billing_periods p ON p.id = b.billing_period_id
      JOIN unit_assignments assignment ON assignment.unit_id = b.unit_id AND assignment.end_date IS NULL
-     JOIN users usr ON usr.id = assignment.user_id AND usr.is_active = TRUE
+     JOIN users usr ON usr.id = assignment.user_id AND usr.is_active = TRUE AND usr.approval_status='APPROVED'
      WHERE b.published_at IS NOT NULL
        AND p.status IN ('FORWARDED', 'CLOSED')
-       AND assignment.relationship_type IN ('OWNER', 'TENANT')
-       AND assignment.start_date <= $1::date
+       AND ${assignmentBillAccessSql('assignment', 'b', '$1::date')}
        AND NULLIF(TRIM(usr.email), '') IS NOT NULL
        AND GREATEST(${billTotalSql} - ${billAppliedSql}, 0) > 0.005
        AND b.due_date_snapshot <= ($1::date + 3)

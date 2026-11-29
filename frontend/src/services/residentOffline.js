@@ -1,4 +1,5 @@
-const SESSION_KEY = 'residens_offline_session'
+const LEGACY_SESSION_KEY = 'residens_offline_session'
+const SESSION_KEY = 'residens_offline_session_v2'
 export const OFFLINE_ACCESS_MS = 7 * 24 * 60 * 60 * 1000
 let sessionToken = null
 let state = { offline: !navigator.onLine, savedAt: null }
@@ -42,6 +43,10 @@ async function withStore(mode, operation) {
 }
 
 export function restoreOfflineSession(token) {
+  if (localStorage.getItem(LEGACY_SESSION_KEY)) {
+    localStorage.removeItem(LEGACY_SESSION_KEY)
+    void withStore('readwrite', store => store.clear()).catch(() => {})
+  }
   sessionToken = token
   return session()?.user || null
 }

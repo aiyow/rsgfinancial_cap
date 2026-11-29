@@ -22,6 +22,7 @@ import { writeAuditLog, auditBatchRecords, auditReadings, changedAuditRecords } 
 import { deliverSoaEmailNotifications } from "../services/email.js";
 import { validateMeterReading, billingPeriodErrors, isBillingDate } from "../services/billing.js";
 import { createUserNotifications } from "../services/notifications.js";
+import { assignmentBillAccessSql } from "../services/residentAccess.js";
 
 const router = express.Router();
 const dateSchema = z.string().refine(isBillingDate, "Choose a valid date in YYYY-MM-DD format.");
@@ -380,8 +381,8 @@ router.put("/:id/readings", allowRoles("ADMIN", "COLLECTOR"), requireId, validat
         `SELECT DISTINCT assignment.user_id AS "recipientUserId", b.id AS "billId", b.soa_revision AS "revision"
          FROM unit_bills b JOIN unit_assignments assignment ON assignment.unit_id = b.unit_id AND assignment.end_date IS NULL
          JOIN users usr ON usr.id = assignment.user_id
-         WHERE b.billing_period_id = $1 AND b.published_at IS NOT NULL AND usr.is_active = TRUE
-           AND assignment.relationship_type IN ('OWNER', 'TENANT')`, [req.resourceId],
+         WHERE b.billing_period_id = $1 AND b.published_at IS NOT NULL AND usr.is_active=TRUE AND usr.approval_status='APPROVED'
+           AND ${assignmentBillAccessSql('assignment', 'b')}`, [req.resourceId],
       );
       await createUserNotifications(client, recipients.rows.map((recipient) => ({
         recipientUserId: recipient.recipientUserId, type: 'SOA_CORRECTED', title: 'Statement of Account corrected',
@@ -645,8 +646,8 @@ router.post("/:id/publish", allowRoles("ADMIN"), requireId, validateBody(publish
            b.id, usr.id, usr.full_name, LOWER(usr.email)
          FROM unit_bills b
          JOIN unit_assignments assignment ON assignment.unit_id = b.unit_id AND assignment.end_date IS NULL
-         JOIN users usr ON usr.id = assignment.user_id AND usr.is_active = TRUE
-         WHERE b.id = ANY($1::bigint[]) AND assignment.relationship_type IN ('OWNER', 'TENANT')
+         JOIN users usr ON usr.id = assignment.user_id AND usr.is_active = TRUE AND usr.approval_status='APPROVED'
+         WHERE b.id = ANY($1::bigint[]) AND ${assignmentBillAccessSql('assignment', 'b')}
            AND NULLIF(TRIM(usr.email), '') IS NOT NULL
          ORDER BY b.id, LOWER(usr.email), assignment.id
          ON CONFLICT (unit_bill_id, recipient_email) WHERE email_type = 'PUBLICATION' DO NOTHING
@@ -657,8 +658,8 @@ router.post("/:id/publish", allowRoles("ADMIN"), requireId, validateBody(publish
           `SELECT DISTINCT b.id AS "billId", assignment.user_id AS "recipientUserId"
            FROM unit_bills b
            JOIN unit_assignments assignment ON assignment.unit_id = b.unit_id AND assignment.end_date IS NULL
-           JOIN users usr ON usr.id = assignment.user_id AND usr.is_active = TRUE
-           WHERE b.id = ANY($1::bigint[]) AND assignment.relationship_type IN ('OWNER', 'TENANT')`,
+           JOIN users usr ON usr.id = assignment.user_id AND usr.is_active = TRUE AND usr.approval_status='APPROVED'
+           WHERE b.id = ANY($1::bigint[]) AND ${assignmentBillAccessSql('assignment', 'b')}`,
           [publishedBillIds],
         );
         await createUserNotifications(client, recipients.rows.map((recipient) => ({

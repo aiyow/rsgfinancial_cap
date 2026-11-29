@@ -17,7 +17,7 @@ function invalidMiddleInitial(value) {
 export default function Register() {
   const navigate = useNavigate()
   const [savedChallenge] = useState(readRegistrationRecovery)
-  const [form, setForm] = useState({ firstName: '', middleInitial: '', lastName: '', email: savedChallenge?.email || '', password: '', confirmPassword: '' })
+  const [form, setForm] = useState({ firstName: '', middleInitial: '', lastName: '', email: savedChallenge?.email || '', requestedUnitId: '', password: '', confirmPassword: '' })
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [step, setStep] = useState(savedChallenge ? 'otp' : 'email')
@@ -35,7 +35,7 @@ export default function Register() {
   function changeEmail() {
     clearRegistrationRecovery()
     setStep('email'); setChallenge(null); setGrant(null); setOtp(''); setError(''); setRetryAt(0)
-    setForm(current => ({ ...current, password:'', confirmPassword:'' }))
+    setForm(current => ({ ...current, requestedUnitId:'', password:'', confirmPassword:'' }))
   }
   function requestError(error) {
     setError(error.message)
@@ -89,7 +89,7 @@ export default function Register() {
     }
     setLoading(true)
     try {
-      const result = await apiRequest('/api/auth/register', { method: 'POST', body: { email: form.email, password: form.password, firstName: form.firstName, middleInitial: form.middleInitial, lastName: form.lastName, registrationToken: grant.registrationToken } })
+      const result = await apiRequest('/api/auth/register', { method: 'POST', body: { email: form.email, password: form.password, firstName: form.firstName, middleInitial: form.middleInitial, lastName: form.lastName, requestedUnitId: Number(form.requestedUnitId), registrationToken: grant.registrationToken } })
       clearRegistrationRecovery()
       navigate(`/pending-approval?email=${encodeURIComponent(result.user?.email || form.email.trim())}`, { replace: true })
     } catch (error) {
@@ -131,9 +131,16 @@ export default function Register() {
           </div>
           <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm"><p className="font-bold text-emerald-900">Email verified</p><p className="mt-1 break-all text-emerald-800">{form.email}</p><button type="button" disabled={loading} onClick={changeEmail} className="mt-1 min-h-11 font-bold text-emerald-800 underline">Change email</button></div>
           {(!grant || grantExpired) && <div role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900"><p>Email verification expired.</p><button type="button" onClick={changeEmail} className="mt-1 min-h-11 font-bold underline">Verify email again</button></div>}
+          <label className="block text-sm font-bold">Requested unit
+            <select required value={form.requestedUnitId} onChange={event => update('requestedUnitId', event.target.value)} className="mt-1.5 block w-full rounded-lg border border-slate-300 px-3 py-2.5 font-normal">
+              <option value="">Choose your unit</option>
+              {(grant?.units || []).map(unit => <option key={unit.id} value={unit.id}>{unit.unitNumber}</option>)}
+            </select>
+          </label>
+          {grant && !grant.units?.length && <p className="text-sm text-slate-600">No units are available for registration. Contact the condo office.</p>}
           <PasswordInput label="Password" value={form.password} onChange={(event) => update('password', event.target.value)} />
           <PasswordInput label="Confirm password" confirmationFor={form.password} value={form.confirmPassword} onChange={(event) => update('confirmPassword', event.target.value)} />
-          <button disabled={loading || !grant || grantExpired} aria-busy={loading} className="login-submit">{loading && <span className="login-spinner" aria-hidden="true" />}{loading ? 'Creating...' : 'Create account'}</button>
+          <button disabled={loading || !grant || grantExpired || !form.requestedUnitId} aria-busy={loading} className="login-submit">{loading && <span className="login-spinner" aria-hidden="true" />}{loading ? 'Creating...' : 'Create account'}</button>
         </form>}
         <p className="mt-6 text-center text-sm text-slate-500">Already have an account? <Link to="/login" className="font-bold text-[var(--primary)] hover:underline">Back to sign in</Link></p>
       </section>

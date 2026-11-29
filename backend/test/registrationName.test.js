@@ -13,7 +13,7 @@ function validate(body) {
   validator(req, res, () => { passed = true; });
   return { status, passed, payload, body: req.validatedBody };
 }
-const account = { registrationToken: 't'.repeat(43), firstName: 'Jane', lastName: 'Doe', email: 'names@example.invalid', password: 'Maple7!xyZab' };
+const account = { registrationToken: 't'.repeat(43), requestedUnitId: 1, firstName: 'Jane', lastName: 'Doe', email: 'names@example.invalid', password: 'Maple7!xyZab' };
 
 test('registration accepts optional MI or 1–2 letters with one optional final period', () => {
   for (const middleInitial of ['', 'J', 'j', 'JP', 'jp', 'J.', 'j.', 'JP.', 'jp.']) {
@@ -45,7 +45,7 @@ test('the server assembles trimmed names and preserves 100-character individual 
 });
 
 test('fullName clients still require verified-email proof', () => {
-  const result = validate({ fullName: 'Jane Doe', email: account.email, password: account.password, registrationToken: account.registrationToken });
+  const result = validate({ fullName: 'Jane Doe', email: account.email, password: account.password, registrationToken: account.registrationToken, requestedUnitId: 1 });
   assert.equal(result.passed, true);
   assert.equal(result.body.fullName, 'Jane Doe');
 });

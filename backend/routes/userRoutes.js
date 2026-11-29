@@ -33,7 +33,6 @@ const updateUserSchema = z.object({
   password: newPasswordSchema.optional(),
   role: roleSchema.optional(),
   isActive: z.boolean().optional(),
-  approvalStatus: z.enum(["PENDING", "APPROVED"]).optional(),
 }).strict().refine((body) => Object.keys(body).length > 0, {
   message: "At least one field must be provided.",
 });
@@ -113,6 +112,10 @@ router.patch("/:id", requireId, validateBody(updateUserSchema), async (req, res,
       await client.query("ROLLBACK");
       return res.status(404).json({ message: "User not found." });
     }
+    if (beforeResult.rows[0].approvalStatus !== 'APPROVED' && (body.role || body.email || body.password || body.fullName)) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ message: "Account details can be changed after the registration is approved." });
+    }
 
     if (req.resourceId === Number(req.user.id)
       && (body.isActive === false || (body.role && body.role !== "ADMIN"))) {
@@ -150,7 +153,6 @@ router.patch("/:id", requireId, validateBody(updateUserSchema), async (req, res,
       email: "email",
       role: "role",
       isActive: "is_active",
-      approvalStatus: "approval_status",
     };
 
     for (const [field, column] of Object.entries(columnMap)) {

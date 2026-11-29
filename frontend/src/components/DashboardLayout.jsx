@@ -43,6 +43,7 @@ const navigationByRole = {
     ],
     manage: [
       { label: 'User Management', to: '/admin/users', icon: Users },
+      { label: 'Registration Requests', to: '/admin/registration-requests', icon: Users },
       { label: 'Unit Management', to: '/admin/units/manage', icon: Settings2 },
       { label: 'SOA Template', to: '/admin/soa-template', icon: BookOpen },
       { label: 'Notifications', to: '/notifications', icon: Bell },

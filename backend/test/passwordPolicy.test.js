@@ -9,6 +9,7 @@ import {
 } from "../services/passwords.js";
 
 import authRoutes from '../routes/authRoutes.js';
+import loginRoutes from '../routes/loginRoutes.js';
 import userRoutes from '../routes/userRoutes.js';
 
 const strong = 'Maple7!xyZab';
@@ -82,7 +83,7 @@ function validate(router, path, method, index, body) {
 
 const email = 'policy@example.invalid';
 const newPasswordRoutes = [
-  { router: authRoutes, path: '/register', method: 'post', index: 0, body: { email, fullName: 'Policy Test', registrationToken: 't'.repeat(43) }, field: 'password' },
+  { router: authRoutes, path: '/register', method: 'post', index: 0, body: { email, fullName: 'Policy Test', registrationToken: 't'.repeat(43), requestedUnitId: 1 }, field: 'password' },
   { router: authRoutes, path: '/reset-password', method: 'post', index: 0, body: { email, resetToken: 'r'.repeat(43) }, field: 'password' },
   { router: authRoutes, path: '/change-password', method: 'post', index: 2, body: { currentPassword: 'old12345' }, field: 'newPassword' },
   { router: userRoutes, path: '/', method: 'post', index: 0, body: { email, fullName: 'Policy Test', role: 'RESIDENT' }, field: 'password' },
@@ -103,10 +104,10 @@ for (const entry of newPasswordRoutes) {
 }
 
 test('existing 8-character credentials still pass sign-in and current-password validation', () => {
-  assert.equal(validate(authRoutes, '/login', 'post', 0, { email, password: 'old12345' }).passed, true);
+  assert.equal(validate(loginRoutes, '/login', 'post', 1, { email, password: 'old12345' }).passed, true);
   assert.equal(validate(authRoutes, '/change-password', 'post', 2, { currentPassword: 'old12345', newPassword: strong }).passed, true);
   const longPassword = 'Aa1!' + '😀'.repeat(124);
-  assert.equal(validate(authRoutes, '/login', 'post', 0, { email, password: longPassword }).passed, true);
+  assert.equal(validate(loginRoutes, '/login', 'post', 1, { email, password: longPassword }).passed, true);
   assert.equal(validate(authRoutes, '/change-password', 'post', 2, { currentPassword: longPassword, newPassword: strong }).passed, true);
 });
 

@@ -35,7 +35,8 @@ router.post('/register/send-otp', validateBody(sendSchema), async (req,res,next)
     await registrationQuota(pool,'send-ip',req.ip,20,3600);
     await registrationQuota(pool,'send-email',email,5,3600);
     client = await pool.connect(); await client.query('BEGIN'); await lockRegistrationEmail(client,email);
-    if ((await client.query('SELECT 1 FROM users WHERE LOWER(BTRIM(email))=$1 LIMIT 1',[email])).rowCount) {
+    if ((await client.query(`SELECT 1 FROM users WHERE LOWER(BTRIM(email))=$1
+      AND NOT (role='RESIDENT' AND approval_status='REJECTED') LIMIT 1`,[email])).rowCount) {
       await client.query('ROLLBACK'); return res.status(409).json({ message:'This email is already registered. Sign in or reset your password.' });
     }
     const before = (await client.query(`SELECT id,expires_at AS "expiresAt",(otp_hash IS NOT NULL AND expires_at>NOW() AND attempts<5) AS usable,GREATEST(0,CEIL(EXTRACT(EPOCH FROM last_sent_at+INTERVAL '60 seconds'-NOW())))::int AS cooldown
@@ -76,7 +77,9 @@ router.post('/register/verify-otp', validateBody(verifySchema), async (req,res,n
     }
     const token=createRegistrationToken();const expiresAt=registrationExpiry();
     await client.query('UPDATE registration_challenges SET otp_hash=NULL,verified_token_hash=$2,expires_at=$3 WHERE email=$1',[email,registrationHash('grant',email,token),expiresAt]);
-    await client.query('COMMIT');return res.json({ message:'Email verified. Complete your account details.',registrationToken:token,expiresAt });
+    const { rows: units } = await client.query('SELECT id, unit_number AS "unitNumber" FROM units ORDER BY unit_number, id');
+    await client.query('COMMIT');
+    return res.json({ message:'Email verified. Complete your account details.',registrationToken:token,expiresAt,units });
   } catch(error) { if(client)await client.query('ROLLBACK').catch(()=>{});return failure(error,res,next); }
   finally { client?.release(); }
 });

@@ -1,6 +1,7 @@
 import express from "express";
 import pool from "../config/db.js";
 import { allowRoles, requireAuth } from "../middleware/authMiddleware.js";
+import { currentAssignmentSql, manilaTodaySql, ownerUnitAccessSql } from "../services/residentAccess.js";
 import { requireId } from "../middleware/validate.js";
 import {
   calculateAccuracy,
@@ -51,7 +52,7 @@ router.get("/resident", allowRoles("RESIDENT"), async (req, res, next) => {
     const unitsResult = await pool.query(
       `SELECT u.id, u.unit_number AS "unitNumber", a.relationship_type AS "relationshipType"
        FROM unit_assignments a JOIN units u ON u.id = a.unit_id
-       WHERE a.user_id = $1 AND a.end_date IS NULL ORDER BY u.unit_number`,
+       WHERE a.user_id = $1 AND ${currentAssignmentSql('a')} ORDER BY u.unit_number`,
       [req.user.id],
     );
     const unitIds = unitsResult.rows.map((unit) => Number(unit.id));
@@ -62,8 +63,16 @@ router.get("/resident", allowRoles("RESIDENT"), async (req, res, next) => {
         `${historySelect}
          WHERE m.unit_id = ANY($1::bigint[])
            AND ${analyticsPeriodCondition('p')}
+           AND EXISTS (SELECT 1 FROM unit_assignments history_access
+             WHERE history_access.unit_id=m.unit_id AND history_access.user_id=$2
+               AND ${currentAssignmentSql('history_access')}
+               AND (history_access.relationship_type='OWNER' OR (
+                 history_access.relationship_type='TENANT'
+                 AND (p.period_start-INTERVAL '1 month')::date >= history_access.start_date
+                 AND (p.period_end-INTERVAL '1 month')::date <= ${manilaTodaySql}
+               )))
          ORDER BY m.unit_id, p.period_start`,
-        [unitIds],
+        [unitIds, req.user.id],
       ),
       pool.query(
         `SELECT DISTINCT ON (f.unit_id) f.id, f.unit_id AS "unitId",
@@ -75,8 +84,9 @@ router.get("/resident", allowRoles("RESIDENT"), async (req, res, next) => {
          JOIN billing_periods source ON source.id = f.based_on_period_id
          WHERE f.unit_id = ANY($1::bigint[])
            AND ${analyticsPeriodCondition('source')}
+           AND ${ownerUnitAccessSql('$2', 'f.unit_id')}
          ORDER BY f.unit_id, f.forecast_for_month DESC, f.generated_at DESC`,
-        [unitIds],
+        [unitIds, req.user.id],
       ),
     ]);
     const historyByUnit = new Map();

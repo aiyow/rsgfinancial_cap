@@ -41,11 +41,13 @@ const passwordSchema = newPasswordSchema;
 const VERIFICATION_RESEND_COOLDOWN_MS = 60 * 1000;
 
 const registrationTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'Verify your email before creating an account.');
+const requestedUnitSchema = z.coerce.number().int().positive().safe();
 const registrationAccountSchema = z.object({
   fullName: z.string().trim().min(1).max(205),
   email: z.string().trim().toLowerCase().email().max(255),
   password: passwordSchema,
   registrationToken: registrationTokenSchema,
+  requestedUnitId: requestedUnitSchema,
 }).strict();
 const registrationNameSchema = z.object({
   firstName: z.string().trim().min(1).max(100),
@@ -55,8 +57,9 @@ const registrationNameSchema = z.object({
   email: z.string().trim().toLowerCase().email().max(255),
   password: passwordSchema,
   registrationToken: registrationTokenSchema,
-}).strict().transform(({ firstName, middleInitial, lastName, email, password, registrationToken }) => ({
-  fullName: [firstName, middleInitial, lastName].filter(Boolean).join(' '), email, password, registrationToken,
+  requestedUnitId: requestedUnitSchema,
+}).strict().transform(({ firstName, middleInitial, lastName, email, password, registrationToken, requestedUnitId }) => ({
+  fullName: [firstName, middleInitial, lastName].filter(Boolean).join(' '), email, password, registrationToken, requestedUnitId,
 }));
 // Assemble structured names on the server. Existing clients may still send fullName.
 const registerSchema = z.union([registrationNameSchema, registrationAccountSchema]).pipe(registrationAccountSchema);
@@ -86,28 +89,42 @@ router.post("/register", validateBody(registerSchema), async (req, res, next) =>
   res.set('Cache-Control','no-store');
   let client;
   try {
-    const { fullName, password, registrationToken } = req.validatedBody;
+    const { fullName, password, registrationToken, requestedUnitId } = req.validatedBody;
     const email = normalizeEmailIdentity(req.validatedBody.email);
     await registrationQuota(pool,'complete-ip',req.ip,10,3600);
     client = await pool.connect();
     await client.query('BEGIN');
     await consumeRegistrationGrant(client,email,registrationToken);
-    const existing = await client.query('SELECT 1 FROM users WHERE LOWER(BTRIM(email))=$1 LIMIT 1',[email]);
-    if(existing.rowCount) {
+    const existing = (await client.query(
+      'SELECT id, role, approval_status FROM users WHERE LOWER(BTRIM(email))=$1 FOR UPDATE', [email],
+    )).rows;
+    const rejected = existing.length === 1 && existing[0].role === 'RESIDENT' && existing[0].approval_status === 'REJECTED';
+    if (existing.length && !rejected) {
       await client.query('ROLLBACK');
       return res.status(409).json({ message:'This email is already registered. Sign in or reset your password.' });
     }
+    const unit = (await client.query('SELECT unit_number FROM units WHERE id=$1 FOR KEY SHARE', [requestedUnitId])).rows[0];
+    if (!unit) throw Object.assign(new Error('That unit is no longer available. Verify your email again to refresh the list.'), { status: 400 });
     const passwordHash = await hashPassword(password);
-    const result = await client.query(`INSERT INTO users(full_name,email,password_hash,role,approval_status,email_verified)
+    const result = rejected
+      ? await client.query(`UPDATE users SET full_name=$2, password_hash=$3, approval_status='PENDING',
+          email_verified=TRUE, is_active=TRUE, auth_version=auth_version+1
+          WHERE id=$1 RETURNING ${userColumns}`, [existing[0].id, fullName, passwordHash])
+      : await client.query(`INSERT INTO users(full_name,email,password_hash,role,approval_status,email_verified)
       VALUES($1,$2,$3,'RESIDENT','PENDING',TRUE) RETURNING ${userColumns}`,[fullName,email,passwordHash]);
     const user = result.rows[0];
-    const admins = await client.query("SELECT id FROM users WHERE role='ADMIN' AND is_active=TRUE");
+    const request = (await client.query(`INSERT INTO resident_registration_requests
+      (user_id, requested_unit_id, requested_unit_number) VALUES ($1, $2, $3) RETURNING id`,
+    [user.id, requestedUnitId, unit.unit_number])).rows[0];
+    const admins = await client.query("SELECT id FROM users WHERE role='ADMIN' AND is_active=TRUE AND approval_status='APPROVED'");
     await createUserNotifications(client,admins.rows.map(admin=>({
       recipientUserId:admin.id,type:'ACCOUNT_APPROVAL',title:'New resident awaiting approval',
       message:`${user.fullName} (${user.email}) verified their email and requested a resident account. Review their resident details before approval.`,
-      href:'/admin/users',dedupeKey:`account-approval:${user.id}`,
+      href:'/admin/registration-requests',dedupeKey:`account-approval:request:${request.id}`,
     })));
-    await writeAuditLog({ client, actorUserId: user.id, entityName: 'USER_ACCOUNT', entityId: user.id, action: 'REGISTER', newValues: user });
+    await writeAuditLog({ client, actorUserId: user.id, entityName: 'RESIDENT_REGISTRATION',
+      entityId: request.id, action: rejected ? 'REAPPLY' : 'REGISTER',
+      newValues: { ...user, requestedUnitId, requestedUnitNumber: unit.unit_number } });
     await client.query('COMMIT');
     return res.status(201).json({ message:'Account created. Wait for Admin approval before signing in.',user });
   } catch(error) {

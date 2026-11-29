@@ -8,6 +8,7 @@
     "db:init": "node scripts/migrate.js db:init",
     "notifications:migrate": "node scripts/migrate.js notifications:migrate",
     "accounts:migrate-registration": "node scripts/migrate.js accounts:migrate-registration",
+    "accounts:migrate-registration-requests": "node scripts/migrate.js accounts:migrate-registration-requests",
     "accounts:migrate-login": "node scripts/migrate.js accounts:migrate-login",
     "test:login": "node --test test/integration/loginVerificationHttp.test.js",
     "test:registration": "node --test test/integration/registrationOtpHttp.test.js",

@@ -6,6 +6,7 @@ import pool from "./config/db.js";
 import authRoutes from "./routes/authRoutes.js";
 import accountRoutes from "./routes/accountRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
+import residentRegistrationRoutes from "./routes/residentRegistrationRoutes.js";
 import unitRoutes from "./routes/unitRoutes.js";
 import unitAssignmentRoutes from "./routes/unitAssignmentRoutes.js";
 import billingPeriodRoutes from "./routes/billingPeriodRoutes.js";
@@ -50,6 +51,7 @@ app.get("/", (req, res) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/account", accountRoutes);
 app.use("/api/users", userRoutes);
+app.use("/api/registration-requests", residentRegistrationRoutes);
 app.use("/api/units", unitRoutes);
 app.use("/api/unit-assignments", unitAssignmentRoutes);
 app.use("/api/billing-periods", billingPeriodRoutes);

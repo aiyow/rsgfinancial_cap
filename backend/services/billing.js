@@ -5,6 +5,7 @@ import {
   chargePaymentsSql,
   allowedPaymentPurposes,
 } from './payments.js';
+import { currentAssignmentSql, tenantBill } from './residentAccess.js';
 
 // Billing service. Fold the region sections to navigate related code.
 // 1. Billing period rules
@@ -216,16 +217,23 @@ export const groupBy = "GROUP BY b.id, p.status, b.soa_template_snapshot, u.floo
 
 export async function decorateResidentBills(client, bills, user) {
   if (user.role !== 'RESIDENT' || !bills.length) return bills;
-  const assignments = await client.query(`SELECT unit_id,relationship_type FROM unit_assignments
-    WHERE user_id=$1 AND end_date IS NULL AND start_date <= (NOW() AT TIME ZONE 'Asia/Manila')::date`, [user.id]);
-  return bills.map((bill) => {
-    const purposes = allowedPaymentPurposes(assignments.rows.filter((row) => Number(row.unit_id) === Number(bill.unitId)).map((row) => row.relationship_type));
-    const waterOnly = !purposes.includes('COMBINED');
-    const payableBalance = Number(waterOnly ? bill.chargePayments?.WATER?.remainingBalance || 0 : bill.remainingBalance);
-    const payableApprovedAmount = Number(waterOnly ? bill.chargePayments?.WATER?.approvedAmount || 0 : bill.approvedAmount);
-    return { ...bill, allowedPaymentPurposes: purposes, payableBalance, payableApprovedAmount,
+  const { rows: assignments } = await client.query(`SELECT a.unit_id,a.relationship_type,u.full_name
+    FROM unit_assignments a JOIN users u ON u.id=a.user_id
+    WHERE a.user_id=$1 AND ${currentAssignmentSql('a')}`, [user.id]);
+  const { rows: payments } = await client.query(`SELECT DISTINCT target_unit_bill_id FROM payment_submissions
+    WHERE submitted_by=$1 AND review_status='PENDING' AND payment_purpose='WATER'
+      AND target_unit_bill_id=ANY($2::bigint[])`, [user.id, bills.map(bill => bill.id)]);
+  const pendingBillIds = new Set(payments.map(payment => String(payment.target_unit_bill_id)));
+  return bills.flatMap((bill) => {
+    const matching = assignments.filter(row => String(row.unit_id) === String(bill.unitId));
+    if (!matching.length) return [];
+    const purposes = allowedPaymentPurposes(matching.map(row => row.relationship_type));
+    if (!purposes.includes('COMBINED')) return [tenantBill(bill, matching[0].full_name, pendingBillIds.has(String(bill.id)))];
+    const payableBalance = Number(bill.remainingBalance);
+    const payableApprovedAmount = Number(bill.approvedAmount);
+    return [{ ...bill, allowedPaymentPurposes: purposes, payableBalance, payableApprovedAmount,
       payablePaymentStatus: payableBalance <= 0 ? 'PAID' : payableApprovedAmount > 0 ? 'PARTIAL' : bill.paymentStatus,
-      hasPayablePendingPayment: waterOnly ? Boolean(bill.chargePayments?.WATER?.hasPendingPayment) : bill.hasPendingPayment };
+      hasPayablePendingPayment: bill.hasPendingPayment }];
   });
 }
 

@@ -6,6 +6,7 @@ import {
   ensureBillingErrorSchema,
 } from "../services/billing.js";
 import express from "express";
+import { assignmentBillAccessSql, residentBillAccessSql } from "../services/residentAccess.js";
 import { z } from "zod";
 import pool from "../config/db.js";
 import { allowRoles, requireAuth } from "../middleware/authMiddleware.js";
@@ -93,9 +94,7 @@ router.get("/", async (req, res, next) => {
     if (req.user.role === "RESIDENT") {
       conditions.push("b.published_at IS NOT NULL");
       params.push(req.user.id);
-      conditions.push(`EXISTS (SELECT 1 FROM unit_assignments access
-        WHERE access.unit_id = b.unit_id AND access.user_id = $${params.length} AND access.end_date IS NULL
-        AND access.start_date <= (NOW() AT TIME ZONE 'Asia/Manila')::date)`);
+      conditions.push(residentBillAccessSql(`$${params.length}`));
     }
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const result = await pool.query(`${billSelect} ${where} ${groupBy} ORDER BY b.period_start_snapshot DESC, b.unit_number_snapshot`, params);
@@ -115,9 +114,7 @@ router.get("/:id", requireId, async (req, res, next) => {
     if (req.user.role === "RESIDENT") {
       conditions.push("b.published_at IS NOT NULL");
       params.push(req.user.id);
-      conditions.push(`EXISTS (SELECT 1 FROM unit_assignments access
-        WHERE access.unit_id = b.unit_id AND access.user_id = $2 AND access.end_date IS NULL
-        AND access.start_date <= (NOW() AT TIME ZONE 'Asia/Manila')::date)`);
+      conditions.push(residentBillAccessSql('$2'));
     }
     const billResult = await pool.query(`${billSelect} WHERE ${conditions.join(" AND ")} ${groupBy}`, params);
     if (!billResult.rows[0]) return res.status(404).json({ message: "Bill not found." });
@@ -126,8 +123,9 @@ router.get("/:id", requireId, async (req, res, next) => {
         ROUND(quantity * rate_applied, 2) AS amount, description
        FROM bill_charges WHERE unit_bill_id = $1 ORDER BY id`, [req.resourceId],
     );
-    const [bill] = await decorateResidentBills(pool, billResult.rows, req.user);
-    return res.json({ bill: { ...bill, soaTemplate: normalizeSoaTemplate(bill.soaTemplate || defaultSoaTemplate), charges: chargeResult.rows } });
+    const [bill] = await decorateResidentBills(pool, [{ ...billResult.rows[0], charges: chargeResult.rows }], req.user);
+    if (!bill) return res.status(404).json({ message: "Bill not found." });
+    return res.json({ bill: { ...bill, soaTemplate: normalizeSoaTemplate(bill.soaTemplate || defaultSoaTemplate) } });
   } catch (error) { return next(error); }
 });
 
@@ -342,10 +340,11 @@ router.patch("/:id", allowRoles("ADMIN", "COLLECTOR"), requireId, validateBody(e
       deliveryIds = deliveries.rows.map((row) => Number(row.id));
       const recipients = await client.query(
         `SELECT DISTINCT assignment.user_id AS "recipientUserId"
-         FROM unit_assignments assignment JOIN users usr ON usr.id = assignment.user_id
-         WHERE assignment.unit_id = $1 AND assignment.end_date IS NULL AND usr.is_active = TRUE
-           AND assignment.relationship_type IN ('OWNER', 'TENANT')`,
-        [current.unit_id],
+         FROM unit_bills b JOIN unit_assignments assignment ON assignment.unit_id=b.unit_id
+         JOIN users usr ON usr.id=assignment.user_id
+         WHERE b.id=$1 AND usr.is_active=TRUE AND usr.approval_status='APPROVED'
+           AND ${assignmentBillAccessSql('assignment', 'b')}`,
+        [req.resourceId],
       );
       await createUserNotifications(client, recipients.rows.map((recipient) => ({
         recipientUserId: recipient.recipientUserId, type: "SOA_CORRECTED", title: "Statement of Account corrected",

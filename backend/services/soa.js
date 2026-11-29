@@ -6,7 +6,8 @@ import sharp from 'sharp';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { billSelect, groupBy } from './billing.js';
+import { billSelect, decorateResidentBills, groupBy } from './billing.js';
+import { residentBillAccessSql } from './residentAccess.js';
 import { applyDueLatePenalties } from './payments.js';
 import { createProtectedSoaMailer } from './email.js';
 
@@ -418,9 +419,8 @@ export async function loadProtectedSoaSource(db, billId, residentId) {
   const eligible = (await db.query(`SELECT u.email_verified FROM users u
     WHERE u.id=$2 AND u.role='RESIDENT' AND u.is_active=TRUE AND u.approval_status='APPROVED'
     AND EXISTS(SELECT 1 FROM unit_bills b JOIN billing_periods p ON p.id=b.billing_period_id
-      JOIN unit_assignments a ON a.unit_id=b.unit_id AND a.user_id=u.id
       WHERE b.id=$1 AND b.published_at IS NOT NULL AND p.status IN ('FORWARDED','CLOSED')
-      AND a.end_date IS NULL AND a.start_date <= (NOW() AT TIME ZONE 'Asia/Manila')::date)`, [billId, residentId])).rows[0];
+      AND ${residentBillAccessSql('u.id')})`, [billId, residentId])).rows[0];
   if (!eligible) throw exportError(404, 'SOA_UNAVAILABLE', 'This statement is no longer available to your account.');
   if (!eligible.email_verified) throw exportError(403, 'EMAIL_VERIFICATION_REQUIRED', 'Verify your account email before requesting an SOA.');
   await applyDueLatePenalties(db, billId);
@@ -431,13 +431,12 @@ export async function loadProtectedSoaSource(db, billId, residentId) {
       AND is_active=TRUE AND approval_status='APPROVED'`, [residentId])).rows[0];
     if (!user) throw exportError(403, 'EXPORT_ACCESS_DENIED', 'This account cannot request resident statements.');
     if (!user.email_verified) throw exportError(403, 'EMAIL_VERIFICATION_REQUIRED', 'Verify your account email before requesting an SOA.');
-    const bill = (await client.query(`${billSelect} WHERE b.id=$1 AND b.published_at IS NOT NULL
-      AND p.status IN ('FORWARDED','CLOSED') AND EXISTS (SELECT 1 FROM unit_assignments a
-      WHERE a.unit_id=b.unit_id AND a.user_id=$2 AND a.end_date IS NULL
-      AND a.start_date <= (NOW() AT TIME ZONE 'Asia/Manila')::date) ${groupBy}`, [billId, residentId])).rows[0];
+    let bill = (await client.query(`${billSelect} WHERE b.id=$1 AND b.published_at IS NOT NULL
+      AND p.status IN ('FORWARDED','CLOSED') AND ${residentBillAccessSql('$2')} ${groupBy}`, [billId, residentId])).rows[0];
     if (!bill) throw exportError(404, 'SOA_UNAVAILABLE', 'This statement is no longer available to your account.');
     bill.charges = (await client.query(`SELECT id,charge_type AS "chargeType",quantity,rate_applied AS "rateApplied",
       ROUND(quantity*rate_applied,2) AS amount,description FROM bill_charges WHERE unit_bill_id=$1 ORDER BY id`, [billId])).rows;
+    [bill] = await decorateResidentBills(client, [bill], { id: residentId, role: 'RESIDENT' });
     bill.soaTemplate = normalizeSoaTemplate(bill.soaTemplate);
     for (const category of Object.values(bill.chargePayments || {})) {
       category.invoiceReferences?.sort();

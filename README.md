@@ -15,6 +15,10 @@ For a Windows-focused local installation walkthrough with step-by-step error sol
 
 Apply the sign-in migration to an existing database before releasing the updated backend and frontend. From the backend directory, run `npm run accounts:migrate-login`. A fresh database initialized with `npm run db:init` already includes it.
 
+### Registration Requests
+
+Back up the database and run `npm run accounts:migrate-registration-requests` from `backend` before releasing the matching backend and frontend. The migration brings pending Resident accounts into **Admin → Registration Requests**. Admin checks the resident's occupancy record and supplies the verified unit, relationship, and effective date. Tenants can access eligible water statements for usage periods within their tenancy. Staff handle partial periods through the condo office.
+
 Sign-in codes use the existing `SMTP_*` settings. Confirm that email delivery works and that enabled accounts can access their registered inboxes before rollout. Sign in with a test account in a new browser, verify the emailed code, and select **Trust this device for 15 days**. Sign out and sign back in with the same browser, then repeat in a separate browser to check that it receives its own code.
 
 If an Admin account still uses a placeholder address, temporarily set `LOGIN_OTP_RECOVERY_ADMIN_EMAIL` to that exact address and reload the backend. Sign in with the Admin password, then open **Settings** to verify a replacement email. The replacement address requires sign-in verification automatically. Clear the recovery setting when finished.

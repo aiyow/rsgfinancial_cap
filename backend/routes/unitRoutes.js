@@ -5,6 +5,7 @@ import pool from "../config/db.js";
 import { allowRoles, requireAuth } from "../middleware/authMiddleware.js";
 import { requireId, validateBody } from "../middleware/validate.js";
 import { writeAuditLog } from "../services/audit.js";
+import { currentAssignmentSql } from "../services/residentAccess.js";
 
 const router = express.Router();
 const occupancySchema = z.enum(["OCCUPIED", "VACANT"]);
@@ -51,7 +52,7 @@ router.get("/", allowRoles("ADMIN", "COLLECTOR", "RESIDENT"), async (req, res, n
       params.push(req.user.id);
       where = `WHERE EXISTS (
         SELECT 1 FROM unit_assignments a
-        WHERE a.unit_id = u.id AND a.user_id = $1 AND a.end_date IS NULL
+        WHERE a.unit_id = u.id AND a.user_id = $1 AND ${currentAssignmentSql('a')}
       )`;
     }
 
@@ -74,7 +75,7 @@ router.get("/:id", allowRoles("ADMIN", "COLLECTOR", "RESIDENT"), requireId, asyn
       params.push(req.user.id);
       accessClause = `AND EXISTS (
         SELECT 1 FROM unit_assignments a
-        WHERE a.unit_id = u.id AND a.user_id = $2 AND a.end_date IS NULL
+        WHERE a.unit_id = u.id AND a.user_id = $2 AND ${currentAssignmentSql('a')}
       )`;
     }
 

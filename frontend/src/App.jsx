@@ -12,6 +12,7 @@ import AdminDashboard from './pages/admin/AdminDashboard'
 import AdminUnitsPage from './pages/admin/AdminUnitsPage'
 import AdminUnitsViewPage from './pages/admin/AdminUnitsViewPage'
 import AdminUsersPage from './pages/admin/AdminUsersPage'
+import RegistrationRequestsPage from './pages/admin/RegistrationRequestsPage'
 import AdminSoaPage from './pages/admin/AdminSoaPage'
 import AdminSoaBatchPage from './pages/admin/AdminSoaBatchPage'
 import AdminSoaBillPage from './pages/admin/AdminSoaBillPage'
@@ -62,6 +63,7 @@ export default function App() {
       {/* ADMIN ROUTES */}
       <Route path="/admin" element={<ProtectedRoute allowedRole="ADMIN"><AdminDashboard /></ProtectedRoute>} />
       <Route path="/admin/users" element={<ProtectedRoute allowedRole="ADMIN"><AdminUsersPage /></ProtectedRoute>} />
+      <Route path="/admin/registration-requests" element={<ProtectedRoute allowedRole="ADMIN"><RegistrationRequestsPage /></ProtectedRoute>} />
       <Route path="/admin/units" element={<ProtectedRoute allowedRole="ADMIN"><AdminUnitsViewPage /></ProtectedRoute>} />
       <Route path="/admin/units/manage" element={<ProtectedRoute allowedRole="ADMIN"><AdminUnitsPage /></ProtectedRoute>} />
       <Route path="/admin/assignments" element={<ProtectedRoute allowedRole="ADMIN"><Navigate to="/admin/units/manage" replace /></ProtectedRoute>} />

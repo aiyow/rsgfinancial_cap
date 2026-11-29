@@ -220,6 +220,7 @@ const tasks = new Map([
   ['db:init', initializeDatabase],
   ['accounts:migrate-limits', applyMigrations('038_expand_account_names.sql')],
   ['accounts:migrate-registration', migrateRegistration],
+  ['accounts:migrate-registration-requests', applyMigrations('052_resident_registration_requests.sql')],
   ['accounts:migrate-login', applyMigrations('048_login_verification.sql')],
   ['audit:migrate', migrateAudit],
   ['payments:migrate', migratePaymentLedger],

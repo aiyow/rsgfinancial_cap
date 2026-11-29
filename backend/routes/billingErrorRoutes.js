@@ -6,6 +6,7 @@ import { requireId, validateBody } from '../middleware/validate.js';
 import { ensureBillingErrorSchema } from "../services/billing.js";
 import { createUserNotifications } from '../services/notifications.js';
 import { writeAuditLog } from '../services/audit.js';
+import { residentBillAccessSql } from '../services/residentAccess.js';
 
 const router = express.Router();
 const MAX_REPORTS_PER_SOA = 3;
@@ -33,7 +34,7 @@ router.post('/bills/:id', allowRoles('RESIDENT'), requireId, validateBody(create
     const bill = await client.query(
       `SELECT b.id, b.unit_id FROM unit_bills b JOIN billing_periods p ON p.id = b.billing_period_id
        WHERE b.id = $1 AND b.published_at IS NOT NULL AND p.status IN ('FORWARDED', 'CLOSED')
-         AND EXISTS (SELECT 1 FROM unit_assignments a WHERE a.unit_id = b.unit_id AND a.user_id = $2 AND a.end_date IS NULL)
+         AND ${residentBillAccessSql('$2')}
        FOR UPDATE OF b`,
       [req.resourceId, req.user.id],
     );

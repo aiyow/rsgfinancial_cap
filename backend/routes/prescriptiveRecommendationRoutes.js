@@ -5,6 +5,7 @@ import { requireId } from "../middleware/validate.js";
 import { writeAuditLog } from "../services/audit.js";
 import { ensurePrescriptiveAnalyticsSchema } from "../services/analytics.js";
 import { applyDueLatePenalties, chargePaymentsSql } from "../services/payments.js";
+import { assignmentBillAccessSql, currentAssignmentSql, tenantWaterPaymentDetails } from "../services/residentAccess.js";
 
 const router = express.Router();
 const statuses = new Set(["ACTIVE", "ALL", "OPEN", "VIEWED", "SUPERSEDED"]);
@@ -43,19 +44,33 @@ function residentInsight(row) {
   const water = Number(charges.WATER.remainingBalance), association = Number(charges.ASSOCIATION_DUES.remainingBalance);
   const remaining = tenant ? water : water + association;
   if (remaining <= 0) return null;
+  if (tenant) {
+    const chargePayments = tenantWaterPaymentDetails(charges);
+    chargePayments.WATER.hasPendingPayment = false;
+    return { ...row, chargePayments, message: `Your water balance is PHP ${water.toFixed(2)}, due ${row.evidence.dueDate}.`,
+      evidence: { dueDate: row.evidence.dueDate, remainingBalance: remaining, chargePayments } };
+  }
   return { ...row,
-    message: tenant ? `Your water balance is PHP ${water.toFixed(2)}, due ${row.evidence.dueDate}.` : `Water PHP ${water.toFixed(2)} and association PHP ${association.toFixed(2)} are due ${row.evidence.dueDate}.`,
+    message: `Water PHP ${water.toFixed(2)} and association PHP ${association.toFixed(2)} are due ${row.evidence.dueDate}.`,
     evidence: { ...row.evidence, remainingBalance: remaining, chargePayments: charges },
   };
 }
+
+const recommendationAccess = `${currentAssignmentSql('a')} AND (
+  a.relationship_type='OWNER' OR (
+    r.recommendation_type='PAYMENT_REMINDER' AND EXISTS (
+      SELECT 1 FROM unit_bills reminder_bill
+      WHERE reminder_bill.unit_id=r.unit_id AND reminder_bill.billing_period_id=r.based_on_period_id
+        AND reminder_bill.published_at IS NOT NULL AND ${assignmentBillAccessSql('a', 'reminder_bill')}
+    )
+  ))`;
 
 router.get("/resident", allowRoles("RESIDENT"), async (req, res, next) => {
   try {
     const result = await pool.query(
       `${residentSelect('$1')}
        JOIN unit_assignments a ON a.unit_id = r.unit_id
-       WHERE a.user_id = $1 AND a.end_date IS NULL
-         AND a.start_date <= (NOW() AT TIME ZONE 'Asia/Manila')::date
+       WHERE a.user_id = $1 AND ${recommendationAccess}
          AND r.recommendation_type = ANY($2::varchar[])
          AND r.resident_visible_at IS NOT NULL
          AND r.status = ANY($3::varchar[])
@@ -77,8 +92,7 @@ router.patch("/:id/view", allowRoles("RESIDENT"), requireId, async (req, res, ne
     const existing = await client.query(
       `${residentSelect('$2')}
        JOIN unit_assignments a ON a.unit_id = r.unit_id
-       WHERE r.id = $1 AND a.user_id = $2 AND a.end_date IS NULL
-         AND a.start_date <= (NOW() AT TIME ZONE 'Asia/Manila')::date
+       WHERE r.id = $1 AND a.user_id = $2 AND ${recommendationAccess}
          AND r.recommendation_type = ANY($3::varchar[])
          AND r.resident_visible_at IS NOT NULL
          AND r.status = ANY($4::varchar[])
