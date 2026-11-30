@@ -3,9 +3,11 @@ import { z } from 'zod';
 import pool from '../config/db.js';
 import { allowRoles, requireAuth } from '../middleware/authMiddleware.js';
 import { requireId, validateBody } from '../middleware/validate.js';
+import { lockRegistrationEmail, normalizeEmailIdentity } from '../services/accounts.js';
 import { writeAuditLog } from '../services/audit.js';
 import { assignRegistrationUnit, registrationConflict as conflict, residentAssignmentFields } from '../services/residentRegistration.js';
 import { decryptRegistrationProof, PROOF_EXTENSIONS } from '../services/registrationProofs.js';
+import { isRegistrationProofOcrImage, registrationProofOcr, registrationProofOcrEnabled } from '../services/registrationProofOcr.js';
 import { manilaTodaySql } from '../services/residentAccess.js';
 
 const router = express.Router();
@@ -34,7 +36,11 @@ router.get('/', async (req, res, next) => {
       LEFT JOIN resident_registration_proofs p ON p.request_id=r.id AND p.user_id=u.id
       WHERE r.status='PENDING' AND u.role='RESIDENT' AND u.approval_status='PENDING'
       ORDER BY r.submitted_at, r.id`);
-    return res.json({ requests: rows });
+    const ocrEnabled = registrationProofOcrEnabled();
+    return res.json({ requests: rows.map(row => ({
+      ...row,
+      proofOcrAvailable: ocrEnabled && row.proofScanStatus === 'CLEAN' && isRegistrationProofOcrImage(row.proofMimeType),
+    })) });
   } catch (error) {
     return next(error);
   }
@@ -82,17 +88,40 @@ router.get('/:id/proof', requireId, async (req, res, next) => {
   }
 });
 
+router.post('/:id/proof/ocr', requireId, async (req, res, next) => {
+  if (!registrationProofOcrEnabled()) return res.status(404).json({ message: 'Proof OCR is unavailable.' });
+  try {
+    const result = await registrationProofOcr.read(req.resourceId);
+    if (res.destroyed) return;
+    await writeAuditLog({ client: pool, actorUserId: req.user.id, entityName: 'RESIDENT_REGISTRATION',
+      entityId: req.resourceId, action: 'VIEW_PROOF_OCR' });
+    await registrationProofOcr.requireImage(req.resourceId);
+    if (!res.destroyed) return res.json(result);
+  } catch (error) {
+    if (res.destroyed) return;
+    if (error.code === 'PROOF_OCR_BUSY') res.set('Retry-After', '5');
+    return next(error);
+  }
+});
+
 function decide(status) {
+  const approved = status === 'APPROVED';
   return async (req, res, next) => {
     let client;
     try {
       client = await pool.connect();
       await client.query('BEGIN');
-      const target = (await client.query('SELECT user_id FROM resident_registration_requests WHERE id=$1', [req.resourceId])).rows[0];
-      if (!target?.user_id) {
+      const target = (await client.query(
+        'SELECT r.user_id, u.email FROM resident_registration_requests r LEFT JOIN users u ON u.id=r.user_id WHERE r.id=$1',
+        [req.resourceId],
+      )).rows[0];
+      if (!target) {
         await client.query('ROLLBACK');
         return res.status(404).json({ message: 'Registration request not found.' });
       }
+      if (!target.user_id) throw conflict('This registration request is no longer pending.');
+      const email = normalizeEmailIdentity(target.email);
+      if (!approved) await lockRegistrationEmail(client, email);
       await client.query('SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE', [target.user_id]);
       const request = (await client.query(`SELECT ${requestFields}, r.privacy_notice_version AS "privacyNoticeVersion",
         r.proof_scan_status AS "proofScanStatus"
@@ -101,7 +130,6 @@ function decide(status) {
       if (request?.status !== 'PENDING' || request.role !== 'RESIDENT' || request.approvalStatus !== 'PENDING') {
         throw conflict('This registration request is no longer pending.');
       }
-      const approved = status === 'APPROVED';
       const needsProofReview = Boolean(request.privacyNoticeVersion);
       if (approved && needsProofReview) {
         if (request.proofScanStatus === 'PENDING') throw conflict('Wait for the file scan before approving this application.');
@@ -119,22 +147,34 @@ function decide(status) {
         const effectiveDate = decision.effectiveDate ??
           (await client.query(`SELECT to_char(${manilaTodaySql},'YYYY-MM-DD') AS date`)).rows[0].date;
         assignment = await assignRegistrationUnit(client, request, { ...decision, effectiveDate });
+        await client.query("UPDATE users SET approval_status='APPROVED', is_active=TRUE, auth_version=auth_version+1 WHERE id=$1",
+          [request.userId]);
       }
-      await client.query(`UPDATE users SET approval_status=$2, is_active=$3, auth_version=auth_version+1
-        WHERE id=$1`, [request.userId, status, approved]);
       await client.query(`UPDATE resident_registration_requests SET status=$2, reviewed_at=NOW(),
         proof_scan_after=NULL,proof_scan_lease=NULL,
         proof_reviewed_at=CASE WHEN $3 THEN clock_timestamp() END WHERE id=$1`, [request.id, status, approved && needsProofReview]);
-      if (!approved) await client.query('DELETE FROM resident_registration_proofs WHERE request_id=$1', [request.id]);
+      if (!approved) {
+        await client.query('DELETE FROM registration_challenges WHERE email=$1', [email]);
+        // The request keeps its decision with a null user reference. The proof cascades with the account.
+        try {
+          await client.query('DELETE FROM users WHERE id=$1', [request.userId]);
+        } catch (error) {
+          if (error.code === '23503') throw conflict('Linked records prevent this account from being deleted. Ask Super Admin to review it.');
+          throw error;
+        }
+      }
       await writeAuditLog({
         client, actorUserId: req.user.id, entityName: 'RESIDENT_REGISTRATION', entityId: request.id,
         action: approved ? 'APPROVE' : 'REJECT', oldValues: request,
-        newValues: { ...request, status, approvalStatus: status, isActive: approved, proofReviewed: approved && needsProofReview, ...assignment },
+        newValues: approved
+          ? { ...request, status, approvalStatus: status, isActive: true, proofReviewed: needsProofReview, ...assignment }
+          : { ...request, status, approvalStatus: null, isActive: false, proofReviewed: false, accountDeleted: true },
         remarks: approved ? null : req.validatedBody.reason,
         accessAlert: approved ? 'Resident registration approved' : 'Resident registration rejected',
       });
       await client.query('COMMIT');
-      return res.json({ message: approved ? 'Registration approved and unit assigned.' : 'Registration rejected.' });
+      registrationProofOcr.forget(request.id);
+      return res.json({ message: approved ? 'Registration approved and unit assigned.' : 'Registration rejected and account deleted.' });
     } catch (error) {
       if (client) await client.query('ROLLBACK').catch(() => {});
       return next(error.code === '23505' ? conflict('This assignment conflicts with unit history. Review it in Unit Management.') : error);

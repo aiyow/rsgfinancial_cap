@@ -44,9 +44,29 @@ export function rapidOcrTextConfidence(spans) {
   return characters ? spans.reduce((sum, span) => sum + span.score * span.text.trim().length, 0) / characters : null;
 }
 
+export function rapidOcrRows(spans) {
+  const boxes = spans.filter(span => /[\p{L}\p{N}]/u.test(span.text)).map(span => {
+    const xs = span.polygon.map(point => point[0]);
+    const ys = span.polygon.map(point => point[1]);
+    const top = Math.min(...ys);
+    const bottom = Math.max(...ys);
+    return { text: span.text, score: span.score, left: Math.min(...xs), center: (top + bottom) / 2, height: bottom - top };
+  }).sort((a, b) => a.center - b.center || a.left - b.left);
+  const rows = [];
+  for (const box of boxes) {
+    const row = rows.find(item => Math.abs(item.center - box.center) < Math.min(item.height, box.height) / 2);
+    if (row) row.parts.push(box);
+    else rows.push({ center: box.center, height: box.height, parts: [box] });
+  }
+  return rows.map(row => ({
+    text: row.parts.sort((a, b) => a.left - b.left).map(part => part.text).join(' '),
+    score: Math.min(...row.parts.map(part => part.score)),
+  }));
+}
+
 // The caller interprets document-specific fields. A null field means absent or invalid.
 export async function scanRapidOcrImage(source, assess, options = {}) {
-  const { recognize, timing, passTiming = timing, timeoutMs } = options;
+  const { recognize, timing, passTiming = timing, timeoutMs, requiredFields } = options;
   if (!recognize) {
     return runRapidOcrJob(read => scanRapidOcrImage(source, assess, { ...options, recognize: read }), { timing, timeoutMs });
   }
@@ -65,7 +85,8 @@ export async function scanRapidOcrImage(source, assess, options = {}) {
 
   const first = await pass(1, maxSide, false);
   const reasons = [];
-  if (Object.values(first.fields).some(value => value == null) || first.needsReview) reasons.push('FIELDS_MISSING_OR_AMBIGUOUS');
+  if ((requiredFields ?? Object.keys(first.fields)).some(key => first.fields[key] == null)
+    || first.needsReview) reasons.push('FIELDS_MISSING_OR_AMBIGUOUS');
   if (first.confidence == null || first.confidence < setting('MIN_AVERAGE_CONFIDENCE', 0.88, 0, 1, false)) reasons.push('LOW_AVERAGE_CONFIDENCE');
   if (Object.entries(first.fields).some(([key, value]) => value != null
     && (first.fieldConfidence[key] ?? 0) < rapidOcrFieldThreshold())) reasons.push('LOW_FIELD_CONFIDENCE');

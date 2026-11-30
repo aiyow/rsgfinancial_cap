@@ -4,6 +4,7 @@ import {
   Inbox, MailCheck, RefreshCw, Search, X,
 } from 'lucide-react'
 import DashboardLayout from '../../components/DashboardLayout'
+import NoticeToast from '../../components/NoticeToast'
 import RegistrationDropdown from '../../components/RegistrationDropdown'
 import ResidentProof from '../../components/ResidentProof'
 import useAuth from '../../hooks/useAuth'
@@ -48,7 +49,7 @@ export default function RegistrationRequestsPage() {
   const { token } = useAuth()
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
-  const [status, setStatus] = useState('')
+  const [status, setStatus] = useState(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [reviewError, setReviewError] = useState('')
@@ -100,7 +101,7 @@ export default function RegistrationRequestsPage() {
   async function refresh() {
     setLoading(true)
     setError('')
-    setStatus('')
+    setStatus(null)
     try {
       await load()
     } catch (error) {
@@ -121,12 +122,12 @@ export default function RegistrationRequestsPage() {
     if (busy || !selectedId) return
     setBusy(true)
     setReviewError('')
-    setStatus('')
+    setStatus(null)
     try {
       const result = await apiRequest(`${endpoint}/${selectedId}/${action}`, { method: 'POST', token, body })
       setData(current => ({ ...current, requests: current.requests.filter(item => item.id !== selectedId) }))
       setSelectedId(null)
-      setStatus(result.message)
+      setStatus({ action, message: result.message, requestId: selectedId })
     } catch (error) {
       setReviewError(error.message)
       if (error.status === 409 || error.status === 404) {
@@ -153,6 +154,7 @@ export default function RegistrationRequestsPage() {
 
   return (
     <DashboardLayout title="Registration Requests">
+      {status?.action === 'reject' && <NoticeToast key={status.requestId} message={status.message} />}
       <div className="space-y-5">
         <header className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex min-w-0 items-start gap-3.5 sm:items-center">
@@ -170,8 +172,8 @@ export default function RegistrationRequestsPage() {
           </button>
         </header>
 
-        {status && <p role="status" className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900">
-          <CircleCheck size={18} className="shrink-0" aria-hidden="true" />{status}
+        {status?.action === 'approve' && <p role="status" className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900">
+          <CircleCheck size={18} className="shrink-0" aria-hidden="true" />{status.message}
         </p>}
         {error && <p role="alert" className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
           <CircleAlert size={18} className="shrink-0" aria-hidden="true" />{error}
@@ -328,7 +330,8 @@ function RegistrationReview({ request, units, token, busy, error, onSave, onDism
             <RefreshCw size={15} aria-hidden="true" className="motion-safe:animate-spin" /> Proof scan pending
           </p> : request.proofScanStatus === 'FAILED' ? <p role="alert" className="text-sm text-red-800">
             The file failed verification. Reject the request so the resident can reapply.
-          </p> : <ResidentProof requestId={request.id} proofType={request.proofType} mimeType={request.proofMimeType} token={token} />}
+          </p> : <ResidentProof requestId={request.id} proofType={request.proofType} mimeType={request.proofMimeType}
+            token={token} ocrAvailable={request.proofOcrAvailable} />}
         </section>
 
         {error && <p role="alert" className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800">
@@ -370,6 +373,7 @@ function RegistrationReview({ request, units, token, busy, error, onSave, onDism
         </form>
 
         {rejecting && <form onSubmit={event => submit(event, 'reject')}>
+          <p className="mb-3 text-sm leading-5 text-[var(--muted)]">This deletes the pending account and uploaded proof. The rejection reason stays in the Activity Log. The applicant can register again with the same email.</p>
           <label className="block text-sm font-semibold">Internal rejection reason
             <textarea name="reason" required maxLength={500} disabled={busy} className={input + ' resize-y'} rows={4} />
           </label>

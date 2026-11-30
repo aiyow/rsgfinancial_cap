@@ -50,7 +50,7 @@ test('registration email keeps leading-zero codes, escapes markup and sends to t
   const deliveries = [];
   const service = createEmailVerificationService({
     environment: { SMTP_HOST: 'smtp.example.invalid', SMTP_USER: 'fixture', SMTP_PASSWORD: 'fixture', SMTP_FROM: 'fixture@example.invalid' },
-    createTransport: () => ({ async sendMail(delivery) { deliveries.push(delivery); } }),
+    createTransport: () => ({ async sendMail(delivery) { deliveries.push(delivery); return { accepted: [delivery.to] }; } }),
   });
   await service.sendRegistrationCode({ email: 'resident@example.invalid', otp: '012345' });
   assert.equal(deliveries[0].to, 'resident@example.invalid');

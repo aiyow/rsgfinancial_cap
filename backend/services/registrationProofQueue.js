@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import pool from '../config/db.js';
 import { decryptRegistrationProof, prepareRegistrationProof, PROOF_EXTENSIONS, saveRegistrationProof } from './registrationProofs.js';
+import { warmRegistrationProofOcr } from './registrationProofOcr.js';
 
 export async function processRegistrationProof(database = pool) {
   const lease = randomUUID();
@@ -49,6 +50,7 @@ export async function processRegistrationProof(database = pool) {
       else await client.query('DELETE FROM resident_registration_proofs WHERE request_id=$1', [proof.request_id]);
     }
     await client.query('COMMIT');
+    if (result.rowCount && clean) warmRegistrationProofOcr(proof.request_id, clean.mime);
     return true;
   } catch (error) {
     if (client) await client.query('ROLLBACK').catch(() => {});

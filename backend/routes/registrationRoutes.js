@@ -33,7 +33,6 @@ router.post('/register/send-otp', validateBody(sendSchema), async (req,res,next)
   try {
     const { email } = req.validatedBody;
     await registrationQuota(pool,'send-ip',req.ip,20,3600);
-    await registrationQuota(pool,'send-email',email,5,3600);
     client = await pool.connect(); await client.query('BEGIN'); await lockRegistrationEmail(client,email);
     if ((await client.query(`SELECT 1 FROM users WHERE LOWER(BTRIM(email))=$1
       AND NOT (role='RESIDENT' AND approval_status='REJECTED') LIMIT 1`,[email])).rowCount) {
@@ -48,6 +47,8 @@ router.post('/register/send-otp', validateBody(sendSchema), async (req,res,next)
       res.set('Retry-After',String(before.cooldown));
       return res.status(429).json({ message:'A code was just sent. Wait before requesting another.',retryAfterSeconds:before.cooldown });
     }
+    // A cooldown response reuses an existing code. Only a successful send uses the email quota.
+    await registrationQuota(client,'send-email',email,5,3600);
     const id=randomUUID(), otp=createRegistrationOtp(), expiresAt=registrationExpiry();
     await client.query(`INSERT INTO registration_challenges(email,id,otp_hash,expires_at) VALUES($1,$2,$3,$4)
       ON CONFLICT(email) DO UPDATE SET id=EXCLUDED.id,otp_hash=EXCLUDED.otp_hash,verified_token_hash=NULL,

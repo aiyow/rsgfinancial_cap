@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { Download, Eye, FileCheck2, X } from 'lucide-react'
+import { Download, Eye, FileCheck2, ScanText, X } from 'lucide-react'
 import { apiFile } from '../services/api'
+import RegistrationProofOcrDialog from './RegistrationProofOcrDialog'
 
-export default function ResidentProof({ requestId, proofType, mimeType, token }) {
+export default function ResidentProof({ requestId, proofType, mimeType, token, ocrAvailable = false }) {
   const [fileUrl, setFileUrl] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [ocrOpen, setOcrOpen] = useState(false)
   const activeRequest = useRef(null)
+  const ocrTrigger = useRef(null)
   const image = mimeType?.startsWith('image/')
 
   useEffect(() => () => { activeRequest.current?.abort() }, [])
@@ -44,6 +47,11 @@ export default function ResidentProof({ requestId, proofType, mimeType, token })
             className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-white px-3 text-sm font-semibold text-emerald-900 hover:bg-emerald-50 disabled:opacity-60">
             <Eye size={15} aria-hidden="true" />{loading ? 'Opening…' : 'View proof'}
           </button>}
+          {image && ocrAvailable && <button ref={ocrTrigger} type="button" aria-haspopup="dialog"
+            onClick={() => setOcrOpen(true)}
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-white px-3 text-sm font-semibold text-emerald-900 hover:bg-emerald-50">
+            <ScanText size={15} aria-hidden="true" />Show OCR extracted values
+          </button>}
           {fileUrl && !image && <a href={fileUrl} download={`registration-proof.${extension}`}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-emerald-800 px-3 text-sm font-semibold text-white hover:bg-emerald-900">
             <Download size={15} aria-hidden="true" />Download {extension.toUpperCase()}
@@ -64,6 +72,8 @@ export default function ResidentProof({ requestId, proofType, mimeType, token })
         </p>
       </>}
       {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
+      {ocrOpen && ocrAvailable && <RegistrationProofOcrDialog requestId={requestId} token={token}
+        trigger={ocrTrigger} onDismiss={() => setOcrOpen(false)} />}
     </div>
   )
 }

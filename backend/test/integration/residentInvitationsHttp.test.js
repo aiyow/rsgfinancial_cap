@@ -50,7 +50,7 @@ test('residents can claim one-time links through the real OTP and assignment rou
       to_char((NOW() AT TIME ZONE 'Asia/Manila')::date + 1, 'YYYY-MM-DD') AS future`);
     const { rows: actors } = await database.query('SELECT id,role FROM users');
     Object.assign(process.env, settings);
-    nodemailer.createTransport = () => ({ async sendMail(message) { mail.set(message.to, message.text.match(/\b\d{6}\b/)[0]); } });
+    nodemailer.createTransport = () => ({ async sendMail(message) { mail.set(message.to, message.text.match(/\b\d{6}\b/)[0]); return { accepted: [message.to] }; } });
     pool.query = database.query.bind(database);
     pool.connect = database.connect.bind(database);
 

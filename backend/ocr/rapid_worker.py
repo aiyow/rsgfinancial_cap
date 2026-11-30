@@ -154,6 +154,8 @@ def main():
             except Exception:
                 send({"error": "OCR_WORKER_ERROR"})
                 return
+            finally:
+                del data
 
 
 if __name__ == "__main__":

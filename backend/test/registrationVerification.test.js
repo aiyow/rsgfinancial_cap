@@ -26,7 +26,7 @@ test('registration codes and grants are random, purpose-bound, email-bound and s
 test('registration email explains OTP expiry and never sends a password or activation shortcut',async()=>{
  const messages=[];
  const service=createEmailVerificationService({environment:{SMTP_HOST:'smtp.invalid',SMTP_USER:'user',SMTP_PASSWORD:'secret',SMTP_FROM:'test@example.invalid'},
- createTransport:()=>({sendMail:async message=>messages.push(message)})});
+ createTransport:()=>({async sendMail(message){messages.push(message);return {accepted:[message.to]};}})});
  await service.sendRegistrationCode({email:'resident@example.invalid',otp:'012345'});
  assert.equal(messages[0].to,'resident@example.invalid');assert.match(messages[0].text,/012345/);assert.match(messages[0].text,/10 minutes/);
  assert.doesNotMatch(messages[0].text,/verify-email\?token|password is/i);

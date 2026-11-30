@@ -89,7 +89,7 @@ try{
  await verify();assert.equal(await page.evaluate(()=>sessionStorage.getItem('condo_registration_verification')),null)
  console.log('PASS refresh and browser Back restore the existing OTP challenge without sending another email')
 
- reset('already-sent');await load();await send();assert.equal(state.sent,0);assert.equal(await page.getByRole('alert').count(),0);assert.equal(await page.getByRole('button',{name:/Resend in/}).isDisabled(),true);await verify()
+ reset('already-sent');await load();await send();assert.equal(state.sent,0);assert.equal(await page.getByRole('alert').count(),0);assert.equal(await page.getByRole('button',{name:/Resend in/}).isDisabled(),true);await page.getByRole('status').filter({hasText:'Your previous code is still active.'}).waitFor();await verify()
  console.log('PASS a cooldown response proceeds to code entry using the already-sent code')
 
 

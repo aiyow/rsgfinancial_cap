@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { v2 as cloudinary } from 'cloudinary';
 import {
-  MAX_OCR_INPUT_PIXELS, rapidOcrFieldThreshold, rapidOcrSource, receiptOcrError,
+  MAX_OCR_INPUT_PIXELS, rapidOcrFieldThreshold, rapidOcrRows, rapidOcrSource, receiptOcrError,
   runRapidOcrJob, scanRapidOcrImage, timeOcrPhase,
 } from './rapidOcr.js';
 
@@ -460,26 +460,6 @@ export async function inspectReceiptQuality(buffer) {
 export function emptyReceiptAnalysis(quality, warnings = []) {
   return { quality, rawText: '', confidence: null, amount: null, referenceNo: null, paymentDate: null,
     detectedReceiptType: null, warnings, additionalReferences: {}, complete: false };
-}
-
-function rapidOcrRows(spans) {
-  const boxes = spans.filter(span => /[\p{L}\p{N}]/u.test(span.text)).map(span => {
-    const xs = span.polygon.map(point => point[0]);
-    const ys = span.polygon.map(point => point[1]);
-    const top = Math.min(...ys);
-    const bottom = Math.max(...ys);
-    return { text: span.text, score: span.score, left: Math.min(...xs), center: (top + bottom) / 2, height: bottom - top };
-  }).sort((a, b) => a.center - b.center || a.left - b.left);
-  const rows = [];
-  for (const box of boxes) {
-    const row = rows.find(item => Math.abs(item.center - box.center) < Math.min(item.height, box.height) / 2);
-    if (row) row.parts.push(box);
-    else rows.push({ center: box.center, height: box.height, parts: [box] });
-  }
-  return rows.map(row => ({
-    text: row.parts.sort((a, b) => a.left - b.left).map(part => part.text).join(' '),
-    score: Math.min(...row.parts.map(part => part.score)),
-  }));
 }
 
 export function rapidOcrSpansToText(spans) {

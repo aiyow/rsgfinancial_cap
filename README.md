@@ -31,7 +31,13 @@ Set `REGISTRATION_PROOF_KEY` to a securely generated 32-byte random key encoded 
 
 From `backend`, run `npm run accounts:migrate-registration-proofs` after the registration request and invitation migrations, then run `npm run accounts:proof-preflight`. Test signup and proof review with synthetic files before accepting real documents. Deploy the matching backend and frontend together. New uploads stay in encrypted quarantine while the backend scans them. Admin can view and approve proof after a clean scan. Scanner outages leave applications queued for retry, and failed proofs are deleted. For new approvals from Registration Requests, the assignment starts on the approval date in Asia/Manila.
 
-Approved files remain available in **Admin → Resident Records** until account deletion after unassignment. Rejected files are removed from the live database when Admin rejects the application. The condo's backup retention policy controls when copies in existing backups expire.
+Approved files remain available in **Admin → Resident Records** until account deletion after unassignment. Rejecting a pending application deletes its account and proof from the live database and preserves the decision in Activity Log. The applicant can register again with the same email and a fresh code. The condo's backup retention policy controls when copies in existing backups expire.
+
+### Registration proof OCR
+
+With REGISTRATION_PROOF_OCR_ENABLED set to true on the backend, a clean proof image is scanned automatically. Open **Admin → Registration Requests → Review → Show OCR extracted values** to view read-only suggestions. The original proof remains available for manual review. Results expire after five minutes and can be scanned again while the request is pending. Extracted values live in memory, and the database retains the existing encrypted proof and access audit.
+
+The flag defaults to false. The backend Docker build packages Python and RapidOCR and verifies the model files. Test the build and enable the flag on a staging Render API to submit a synthetic proof and check the popup, alongside a concurrent receipt scan. Check the service's CPU, memory, and errors before enabling the flag in production. Set it to false to turn off registration OCR and redeploy the service with that setting. No database migration is needed for OCR.
 
 ### Super Admin portal
 

@@ -161,7 +161,11 @@ export function createEmailVerificationService({
       const config = emailConfiguration(environment);
       const transporter = createTransport({ host:config.host,port:config.port,secure:config.secure,auth:config.auth,
         connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000 });
-      await transporter.sendMail({ from:config.from,to:email,subject:message.subject,text:message.text,html:message.html });
+      const result = await transporter.sendMail({ from:config.from,to:email,subject:message.subject,text:message.text,html:message.html });
+      if (!(result?.accepted || []).some(value => String(value.address || value).toLowerCase() === email.toLowerCase())
+        || result.rejected?.length || result.pending?.length) {
+        throw new Error('Registration email was not accepted by the mail server.');
+      }
       return message;
     },
     async sendEmailChangeCode({ fullName, email, otp }) {

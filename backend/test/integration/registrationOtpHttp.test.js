@@ -57,7 +57,11 @@ test('email-first signup, durable limits, one-time verification and separate app
   process.env.JWT_SECRET='isolated-signup-secret';
   Object.assign(process.env,{SMTP_HOST:'smtp.invalid',SMTP_USER:'fixture',SMTP_PASSWORD:'fixture',SMTP_FROM:'fixture@example.invalid'});
   Object.assign(process.env,scanner.configure);
-  nodemailer.createTransport=()=>({async sendMail(message){if(failMail)throw new Error('Simulated delivery failure');mail.push(message);}});
+  nodemailer.createTransport=()=>({async sendMail(message){
+   if(failMail==='unaccepted')return {accepted:[],rejected:[message.to]};
+   if(failMail)throw new Error('Simulated delivery failure');
+   mail.push(message);return {accepted:[message.to]};
+  }});
   async function scoped(){const client=await fixtures.connect();assert.equal((await client.query('SELECT current_schema() AS schema')).rows[0].schema,schema);return client;}
   pool.query=async(sql,values)=>{const c=await scoped();try{return await c.query(sql,values);}finally{c.release();}};
   pool.connect=async()=>{const c=await scoped();return{query(sql,values){
@@ -140,25 +144,59 @@ test('email-first signup, durable limits, one-time verification and separate app
    assert.equal((await signIn('admin@example.invalid','LegacyAdmin7!xy')).status,200);
    assert.equal((await send('first@example.invalid')).status,409);
   });
-  await t.test('rejected residents can reapply with the same email and a fresh request',async()=>{
+  await t.test('rejection deletes the pending account and proof, keeps history, and allows fresh signup',async()=>{
    await resetLimits();
-   const email='legacy@example.invalid';
+   const email='reapply@example.invalid';
+   const initial=await register(email,await ready(email));
+   assert.equal(initial.status,201);
    const original=(await request('registration-requests',undefined,adminToken)).data.requests.find(row=>row.email===email);
-   assert.equal((await request(`registration-requests/${original.id}/reject`,{reason:'Residence not confirmed'},adminToken)).status,200);
-   const denied=await request('auth/login',{email,password:'LegacyAdmin7!xy'});
-   assert.equal(denied.data.code,'REGISTRATION_REJECTED');
+   const reject=()=>request('registration-requests/'+original.id+'/reject',{reason:'Residence not confirmed'},adminToken);
+   const staleToken='z'.repeat(43);
+   await setup.query("INSERT INTO registration_challenges(email,id,verified_token_hash,expires_at) VALUES($1,$2,$3,NOW()+INTERVAL '10 minutes')",
+     [email,randomUUID(),registrationHash('grant',email,staleToken)]);
+   await setup.query("INSERT INTO unit_assignments(unit_id,user_id,relationship_type,start_date,end_date) VALUES(10,$1,'TENANT','2020-01-01','2020-01-31')",
+     [original.userId]);
+   const linked=await reject();
+   assert.equal(linked.status,409);
+   assert.match(linked.data.message,/Linked records/);
+   assert.equal(await count(email),1);
+   assert.equal((await setup.query('SELECT 1 FROM resident_registration_proofs WHERE request_id=$1',[original.id])).rowCount,1);
+   assert.equal((await setup.query('SELECT 1 FROM registration_challenges WHERE email=$1',[email])).rowCount,1);
+   assert.equal((await setup.query("SELECT 1 FROM audit_logs WHERE entity_id=$1 AND action='REJECT'",[original.id])).rowCount,0);
+   await setup.query('DELETE FROM unit_assignments WHERE user_id=$1',[original.userId]);
+   const decisions=await Promise.all([reject(),reject()]);
+   assert.deepEqual(decisions.map(decision=>decision.status).sort(),[200,409]);
+   assert.equal(await count(email),0);
+   assert.deepEqual((await setup.query('SELECT status,user_id FROM resident_registration_requests WHERE id=$1',[original.id])).rows[0],
+     {status:'REJECTED',user_id:null});
+   assert.equal((await setup.query('SELECT 1 FROM resident_registration_proofs WHERE request_id=$1',[original.id])).rowCount,0);
+   assert.equal((await register(email,staleToken)).status,403);
+   const denied=await request('auth/login',{email,password:'StrongPass7!xy'});
+   assert.equal(denied.status,401);
    assert.equal((await request('registration-requests',undefined,adminToken)).data.requests.some(row=>row.id===original.id),false);
-   const saved=await register(email,await ready(email));
+   const before=mail.length;
+   const token=await ready(email);
+   assert.equal(mail.length,before+1);
+   assert.equal(mail.at(-1).to,email);
+   const saved=await register(email,token);
    assert.equal(saved.status,201);
-   assert.equal(saved.data.user.id,original.userId);
+   assert.notEqual(saved.data.user.id,original.userId);
    const fresh=(await request('registration-requests',undefined,adminToken)).data.requests.find(row=>row.email===email);
    assert.notEqual(fresh.id,original.id);
-   const history=await setup.query("SELECT remarks FROM audit_logs WHERE entity_id=$1 AND action='REJECT'",[original.id]);
+   const history=await setup.query("SELECT remarks,actor_user_id,old_values,new_values FROM audit_logs WHERE entity_id=$1 AND action='REJECT'",[original.id]);
+   assert.equal(history.rowCount,1);
    assert.equal(history.rows[0].remarks,'Residence not confirmed');
+   assert.equal(history.rows[0].actor_user_id,'1');
+   assert.equal(history.rows[0].old_values.email,email);
+   assert.equal(history.rows[0].new_values.accountDeleted,true);
   });
   await t.test('cooldown, resend invalidation, five attempts, code expiry and grant expiry',async()=>{
    await resetLimits();const email='limits@example.invalid';let sent=await send(email);const old=code(),oldId=sent.data.challengeId;const before=mail.length;
+   await seedQuota('send-email',email,5);
    const cooldown=await send(email);assert.equal(cooldown.status,200);assert.equal(cooldown.data.alreadySent,true);assert.equal(cooldown.data.challengeId,oldId);assert.ok(cooldown.data.retryAfterSeconds>0);assert.equal(mail.length,before);
+   assert.equal((await setup.query('SELECT request_count FROM registration_rate_limits WHERE key_hash=$1',
+     [registrationHash('quota','send-email',email)])).rows[0].request_count,5);
+   await seedQuota('send-email',email,1);
    await setup.query("UPDATE registration_challenges SET last_sent_at=NOW()-INTERVAL '2 minutes' WHERE email=$1",[email]);
    sent=await send(email);assert.equal(sent.status,200);assert.notEqual(sent.data.challengeId,oldId);assert.equal((await verify(email,oldId,old)).status,400);
    const valid=code(),wrong=valid==='000000'?'000001':'000000';
@@ -171,8 +209,14 @@ test('email-first signup, durable limits, one-time verification and separate app
    await setup.query("UPDATE registration_challenges SET expires_at=NOW()-INTERVAL '1 second' WHERE email=$1",[expEmail]);assert.equal((await register(expEmail,token)).status,403);assert.equal(await count(expEmail),0);
   });
   await t.test('mail and notification failures roll back; the verified grant survives failed account creation',async()=>{
-   await resetLimits();failMail=true;const email='mail-failure@example.invalid';assert.equal((await send(email)).status,503);failMail=false;
+   await resetLimits();const email='mail-failure@example.invalid';
+   for(const failure of [true,'unaccepted']){
+    failMail=failure;assert.equal((await send(email)).status,503);
+   }
+   failMail=false;
    assert.equal((await setup.query('SELECT COUNT(*)::int AS n FROM registration_challenges WHERE email=$1',[email])).rows[0].n,0);assert.equal(await count(email),0);
+   assert.equal((await setup.query('SELECT 1 FROM registration_rate_limits WHERE key_hash=$1',
+     [registrationHash('quota','send-email',email)])).rowCount,0);
    const sent=await send('resend-failure@example.invalid');const originalCode=code();
    await setup.query("UPDATE registration_challenges SET last_sent_at=NOW()-INTERVAL '2 minutes' WHERE email='resend-failure@example.invalid'");
    failMail=true;assert.equal((await send('resend-failure@example.invalid')).status,503);failMail=false;

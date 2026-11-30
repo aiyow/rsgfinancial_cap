@@ -27,8 +27,9 @@ import { createSoaExportRouter } from '../routes/soaExportRoutes.js';
 import { createProtectedSoaExportService } from '../services/soa.js';
 import { mockProofScanner, privacyAcknowledgment, syntheticProof, withProof } from './fixtures/registrationProof.js';
 import { processRegistrationProof } from '../services/registrationProofQueue.js';
+import { registrationProofOcr } from '../services/registrationProofOcr.js';
 
-test('registration review and Super Admin capabilities work against the migrated schema', async () => {
+test('registration review and Super Admin capabilities work against the migrated schema', async t => {
   const database = new PGlite({ parsers: { 1082: value => value } });
   const query = database.query.bind(database);
   const scanner = await mockProofScanner();
@@ -43,6 +44,7 @@ test('registration review and Super Admin capabilities work against the migrated
     LOGIN_OTP_RECOVERY_ADMIN_EMAIL: 'super@example.invalid',
     SUPER_ADMIN_EMAIL: 'super@example.invalid',
     SUPER_ADMIN_LOCAL_PASSWORD_ONLY: 'false',
+    REGISTRATION_PROOF_OCR_ENABLED: 'false',
     NODE_ENV: 'test',
   };
   const previous = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]));
@@ -85,7 +87,7 @@ test('registration review and Super Admin capabilities work against the migrated
         receipt_original_name,receipt_mime_type,receipt_sha256,ocr_quality_status,payment_purpose)
       VALUES (40,11,31,4,'unavailable.png','unavailable.png','image/png',REPEAT('1',64),'GOOD','WATER');`);
     Object.assign(process.env, environment);
-    nodemailer.createTransport = () => ({ async sendMail(message) { mail.push(message); } });
+    nodemailer.createTransport = () => ({ async sendMail(message) { mail.push(message); return { accepted: [message.to] }; } });
     pool.query = query;
     pool.connect = async () => ({ query, release() {} });
 
@@ -170,6 +172,7 @@ test('registration review and Super Admin capabilities work against the migrated
     assert.equal((await request('payments/40/receipt', 3)).status, 404);
     assert.deepEqual((await request('payments', 3)).body.payments, []);
     assert.equal((await request(`registration-requests/${legacy.id}/reject`, 1, 'POST', { reason: 'No occupancy record' })).status, 200);
+    assert.equal((await query('SELECT submitted_by FROM payment_submissions WHERE id=40')).rows[0].submitted_by, null);
     const sent = await request('auth/register/send-otp', null, 'POST', { email: legacy.email });
     assert.equal(sent.status, 200);
     const verified = await request('auth/register/verify-otp', null, 'POST', {
@@ -189,10 +192,10 @@ test('registration review and Super Admin capabilities work against the migrated
     assert.equal((await request('auth/register', null, 'POST', withProof(fields, Buffer.alloc(5 * 1024 * 1024 + 1)))).status, 413);
     scanner.reply('service error');
     assert.equal((await query('SELECT COUNT(*)::int AS count FROM resident_registration_proofs')).rows[0].count, 0);
-    assert.equal((await query('SELECT approval_status FROM users WHERE id=$1', [legacy.userId])).rows[0].approval_status, 'REJECTED');
+    assert.equal((await query('SELECT 1 FROM users WHERE id=$1', [legacy.userId])).rows.length, 0);
     const reapplied = await request('auth/register', null, 'POST', withProof(fields, proofImage));
     assert.equal(reapplied.status, 201, JSON.stringify(reapplied.body));
-    assert.equal(Number(reapplied.body.user.id), Number(legacy.userId));
+    assert.notEqual(Number(reapplied.body.user.id), Number(legacy.userId));
     const renewed = (await request('registration-requests', 1)).body.requests[0];
     assert.notEqual(renewed.id, legacy.id);
     assert.equal(renewed.proofType, 'ID');
@@ -232,6 +235,7 @@ test('registration review and Super Admin capabilities work against the migrated
     const log = (await request(`audit-logs?entry=${entry}`, 5)).body.logs[0];
     assert.equal(log.remarks, 'No occupancy record');
     assert.equal(log.actorRole, 'ADMIN');
+    assert.equal(log.context.target.email, legacy.email);
     assert.equal((await request(`notifications/${inbox[0].id}/read`, 1, 'PATCH')).status, 404);
 
     const assigned = (await request('unit-assignments', 5)).body.assignments[0];
@@ -272,24 +276,47 @@ test('registration review and Super Admin capabilities work against the migrated
     assert.equal((await request(`registration-requests/${failed.id}/reject`, 1, 'POST', { reason: 'File failed verification' })).status, 200);
     await submitFreshProof();
     scanner.reply('OK');
+    const awaitingProofScan = (await request('registration-requests', 1)).body.requests[0];
+    const ocrPath = 'registration-requests/' + awaitingProofScan.id + '/proof/ocr';
+    assert.equal((await request(ocrPath, 1, 'POST')).status, 404);
+    assert.equal(awaitingProofScan.proofOcrAvailable, false);
+    process.env.REGISTRATION_PROOF_OCR_ENABLED = 'true';
+    assert.equal((await request(ocrPath, 1, 'POST')).status, 404);
+    for (const actor of [2, 5]) assert.equal((await request(ocrPath, actor, 'POST')).status, 403);
+    assert.equal((await request(ocrPath, null, 'POST')).status, 401);
+    const mockRead = t.mock.method(registrationProofOcr, 'read', async () => ({
+      proofType: 'ID', fields: { printedName: 'Synthetic OCR Display', idNumber: null },
+    }));
     assert.equal(await processRegistrationProof(), true);
     const fresh = (await request('registration-requests', 1)).body.requests[0];
+    assert.equal(fresh.proofOcrAvailable, true);
+    assert.equal(mockRead.mock.callCount(), 1);
+    assert.equal(String(mockRead.mock.calls[0].arguments[0]), String(fresh.id));
+    const extracted = await request(ocrPath, 1, 'POST');
+    assert.equal(extracted.headers.get('cache-control'), 'private, no-store');
+    assert.equal(extracted.status, 200);
+    assert.deepEqual(extracted.body, { proofType: 'ID', fields: { printedName: 'Synthetic OCR Display', idNumber: null } });
+    const access = (await query("SELECT * FROM audit_logs WHERE action='VIEW_PROOF_OCR' AND actor_user_id=1")).rows;
+    assert.equal(access.length, 1);
+    assert.equal(JSON.stringify(access).includes('Synthetic OCR Display'), false);
+    mockRead.mock.restore();
     const assign = { relationshipType: 'TENANT', unitId: 10 };
     assert.equal((await request(`registration-requests/${fresh.id}/approve`, 1, 'POST', assign)).status, 400);
     assert.equal((await request(`registration-requests/${fresh.id}/approve`, 1, 'POST', { ...assign, proofReviewed: true })).status, 200);
     const records = (await request('admin/resident-records?search=Unit%20305', 1)).body;
+    assert.equal((await request(ocrPath, 1, 'POST')).status, 404);
     assert.equal(records.total, 1);
     assert.equal(Number(records.records[0].proofRequestId), Number(fresh.id));
     assert.equal(records.records[0].verification, 'PROOF_REVIEWED');
     assert.equal(records.records[0].assignments[0].unitNumber, '305');
     assert.equal(records.records[0].assignments[0].startDate, (await query("SELECT to_char((NOW() AT TIME ZONE 'Asia/Manila')::date,'YYYY-MM-DD') AS date")).rows[0].date);
-    assert.equal((await request(`users/${legacy.userId}`, 5, 'DELETE', {})).status, 409);
+    assert.equal((await request(`users/${fresh.userId}`, 5, 'DELETE', {})).status, 409);
     const freshAssignment = (await request('unit-assignments', 5)).body.assignments.find(row => Number(row.unitId) === 10);
     assert.equal((await request(`unit-assignments/${freshAssignment.id}`, 5, 'DELETE')).status, 200);
     const unassigned = (await request('admin/resident-records?search=Legacy', 1)).body.records[0];
     assert.deepEqual(unassigned.assignments, []);
     assert.equal((await request(`registration-requests/${fresh.id}/proof`, 1)).status, 200);
-    assert.equal((await request(`users/${legacy.userId}`, 5, 'DELETE', {})).status, 200);
+    assert.equal((await request(`users/${fresh.userId}`, 5, 'DELETE', {})).status, 200);
     assert.equal((await request(`registration-requests/${fresh.id}/proof`, 1)).status, 404);
     assert.equal((await query('SELECT COUNT(*)::int AS count FROM resident_registration_proofs')).rows[0].count, 0);
     assert.equal((await query("SELECT COUNT(*)::int AS count FROM audit_logs WHERE action='VIEW_PROOF' AND actor_user_id=1")).rows[0].count, 2);
