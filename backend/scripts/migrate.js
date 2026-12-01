@@ -25,6 +25,8 @@ async function initializeDatabase(database) {
     .filter(filename => /^\d{3}_.+\.sql$/.test(filename))
     .sort();
   await applyMigrations(...filenames)(database);
+  const { seedPhilippinesCalendar } = await import('../services/forecastCalendar.js');
+  await seedPhilippinesCalendar(database);
 }
 
 async function withPooledClient(database, work) {
@@ -234,6 +236,22 @@ const tasks = new Map([
   ['notifications:migrate', migrateWebPush],
   ['soa-exports:migrate', migrateSoaExports],
   ['soa-names:migrate', applyMigrations('046_unit_soa_resident_names.sql')],
+  ['occupancy:migrate', applyMigrations('057_unit_occupancy_history.sql', '058_occupancy_event_details.sql')],
+  ['forecast:migrate', async database => {
+    await applyMigrations('059_forecast_input_data.sql', '060_forecast_factor_evaluation.sql')(database);
+    const { seedPhilippinesCalendar } = await import('../services/forecastCalendar.js');
+    await seedPhilippinesCalendar(database);
+  }],
+  ['forecast:rollback', async database => {
+    for (const filename of ['060_forecast_factor_evaluation.sql', '059_forecast_input_data.sql']) {
+      await database.query(await readFile(new URL('../database/rollback/' + filename, import.meta.url), 'utf8'));
+      console.log('Archived ' + filename);
+    }
+  }],
+  ['occupancy:rollback', async database => {
+    await database.query(await readFile(new URL('../database/rollback/058_occupancy_event_details.sql', import.meta.url), 'utf8'));
+    console.log('Rolled back 058_occupancy_event_details.sql and retained occupancy event metadata for re-upgrade.');
+  }],
   ['soa-emails:migrate', applyMigrations(soaEmailMerge)],
   ['db:migrate-table-merges', applyMigrations(...tableMerges)],
 ]);

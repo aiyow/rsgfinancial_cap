@@ -44,6 +44,7 @@ test('registration review and Super Admin capabilities work against the migrated
     LOGIN_OTP_RECOVERY_ADMIN_EMAIL: 'super@example.invalid',
     SUPER_ADMIN_EMAIL: 'super@example.invalid',
     SUPER_ADMIN_LOCAL_PASSWORD_ONLY: 'false',
+    STAFF_LOCAL_PASSWORD_ONLY: 'false',
     REGISTRATION_PROOF_OCR_ENABLED: 'false',
     NODE_ENV: 'test',
   };

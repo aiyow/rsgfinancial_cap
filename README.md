@@ -51,6 +51,8 @@ Sign-in codes use the existing `SMTP_*` settings. Confirm that email delivery wo
 
 If an Admin account still uses a placeholder address, temporarily set `LOGIN_OTP_RECOVERY_ADMIN_EMAIL` to that exact address and reload the backend. Sign in with the Admin password, then open **Settings** to verify a replacement email. The replacement address requires sign-in verification automatically. Clear the recovery setting when finished.
 
+For local testing with placeholder staff emails, set `STAFF_LOCAL_PASSWORD_ONLY=true` in the backend environment and restart the backend. Billing Associate, Admin, and Super Admin can then sign in with their passwords on a direct localhost connection. This setting applies only outside production. Set it back to `false` and restart after testing.
+
 ## Enable Web Push on Render
 
 Web Push sends a device alert for new in-app notifications after a user opts in. The alert opens the Notifications page, where the signed-in user can read the details.

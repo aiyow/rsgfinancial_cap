@@ -8,10 +8,11 @@ test('stable recent ensemble uses a friendly display label without altering its 
   assert.equal(modelName, 'STABLE_RECENT_ENSEMBLE')
 })
 
-test('other models and missing model names retain their existing display', () => {
+test('saved model names remain readable and missing names are unknown', () => {
   assert.equal(forecastModelLabel('LINEAR_REGRESSION'), 'LINEAR REGRESSION')
-  assert.equal(forecastModelLabel(null), 'LINEAR REGRESSION')
+  assert.equal(forecastModelLabel(null), 'Unknown model')
   assert.equal(forecastModelLabel('OTHER_MODEL'), 'OTHER MODEL')
+  assert.equal(forecastModelLabel('RIDGE_REGRESSION', 'READY'), 'Ridge Regression')
 })
 
 

@@ -47,10 +47,11 @@ test('SOA export quotas and original analytics workbooks survive their table mer
     for (const file of (await readdir(directory)).filter(name => /^\d{3}_.+\.sql$/.test(name) && name < '050').sort()) {
       await db.exec(await readMigration(file));
     }
+    await db.exec(await readMigration('053_super_admin_role.sql'));
 
     await db.exec(`
       INSERT INTO users(id, full_name, email, password_hash, role, approval_status)
-        VALUES (10,'Billing Fixture','collector@example.invalid','unused','COLLECTOR','APPROVED');
+        VALUES (10,'Super Admin Fixture','super-admin@example.invalid','unused','SUPER_ADMIN','APPROVED');
       INSERT INTO units(id,unit_number,floor,billable_area_sqm,occupancy_status) VALUES(1,'101','1',30,'OCCUPIED');
       INSERT INTO billing_periods(id,period_start,period_end,due_date,water_rate_per_cubic_m,
         association_dues_rate_per_sqm,status,created_by,period_type,readings_visible_at,updated_at)

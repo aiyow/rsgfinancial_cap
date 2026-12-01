@@ -1,5 +1,13 @@
 import { billAppliedSql, billTotalSql, chargePaymentsSql } from './payments.js';
 import { writeAuditLog } from './audit.js';
+import { selectMeterRidgeModels, forecastRebuildCutover, getRidgeRelease, meterCycleBounds, meterCycleDays, explainRidge,
+  ridgeCycleMonthLabel, ridgeObservedPeriodCondition,
+  RIDGE_HISTORY_START, RIDGE_MODEL_NAME } from './ridgeForecast.js';
+import { loadOccupancyHistory, occupancyCycleFeatures } from './occupancyHistory.js';
+import { loadCycleInputContext } from './forecastCalendar.js';
+import { buildRegisteredFeatures } from './forecastFeatureRegistry.js';
+import { evaluateForecastPolicy } from './forecastPolicy.js';
+import { readFactorPolicy, saveForecastDetails, supportsFactorEvaluation, writeFactorReport } from './forecastMonitoring.js';
 
 // Analytics service.
 // 1. Eligible analytics periods
@@ -8,9 +16,8 @@ import { writeAuditLog } from './audit.js';
 // 4. Actual usage change review
 // 5. Prescriptive recommendations
 // 6. Forecast evaluation and baselines
-// 7. Forecast policy comparisons
-// 8. Admin water guidance
-// 9. Transactional forecast refresh
+// 7. Admin water guidance
+// 8. Transactional forecast refresh
 
 // #region Eligible analytics periods
 
@@ -79,9 +86,6 @@ export function classifyUsageChange(priorValues, actualConsumption) {
 // Keep model training bounded and preserve the five-reading eligibility rule.
 const MIN_WINDOW_SIZE = 5;
 const MAX_WINDOW_SIZE = 12;
-const WINDOW_SIZE = MAX_WINDOW_SIZE;
-// Regression is primary; recent qualifying spikes/zeros temporarily use the stable ensemble.
-export const ACTIVE_FORECAST_POLICY = 'regression_first';
 
 function numeric(value) {
   if (value === null || value === undefined || typeof value === 'boolean'
@@ -98,179 +102,6 @@ export function monthIndex(value) {
 export function nextMonthStart(value) {
   const date = new Date(value);
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
-}
-
-export function linearRegression(values) {
-  if (!Array.isArray(values) || values.length < 2) return null;
-  const points = values.map((value, index) => ({ x: index, y: numeric(value) }));
-  if (points.some((point) => point.y === null)) return null;
-  const meanX = points.reduce((sum, point) => sum + point.x, 0) / points.length;
-  const meanY = points.reduce((sum, point) => sum + point.y, 0) / points.length;
-  const denominator = points.reduce((sum, point) => sum + ((point.x - meanX) ** 2), 0);
-  const slope = denominator === 0 ? 0 : points.reduce(
-    (sum, point) => sum + ((point.x - meanX) * (point.y - meanY)),
-    0,
-  ) / denominator;
-  const intercept = meanY - (slope * meanX);
-  return { slope, intercept, predicted: Math.max(0, intercept + (slope * points.length)) };
-}
-
-export function weightedLinearRegression(values) {
-  if (!Array.isArray(values) || values.length < 2) return null;
-  const points = values.map((value, x) => ({ x, y: numeric(value), weight: 2 ** (-(values.length - 1 - x) / 3) }));
-  if (points.some((point) => point.y === null)) return null;
-  const totalWeight = points.reduce((sum, p) => sum + p.weight, 0);
-  const meanX = points.reduce((sum, p) => sum + p.weight * p.x, 0) / totalWeight;
-  const meanY = points.reduce((sum, p) => sum + p.weight * p.y, 0) / totalWeight;
-  const denominator = points.reduce((sum, p) => sum + p.weight * (p.x - meanX) ** 2, 0);
-  const slope = denominator === 0 ? 0 : points.reduce((sum, p) => sum + p.weight * (p.x - meanX) * (p.y - meanY), 0) / denominator;
-  const intercept = meanY - slope * meanX;
-  return { slope, intercept, predicted: Math.max(0, intercept + slope * values.length) };
-}
-
-function recentValues(values, count) {
-  return values.slice(Math.max(0, values.length - count));
-}
-
-function recentAverage(values, count = 3) {
-  const sample = recentValues(values, count);
-  if (sample.length === 0) return 0;
-  return Math.max(0, sample.reduce((sum, value) => sum + value, 0) / sample.length);
-}
-
-// Water use is not always a straight line.  These candidates give the model a
-// stable option for units with irregular use and a responsive option for units
-// whose consumption has changed recently.
-export function forecastCandidates(values) {
-  if (!Array.isArray(values) || values.length < MIN_WINDOW_SIZE
-    || values.some((value) => numeric(value) === null || numeric(value) < 0)) return [];
-  values = values.map(numeric);
-  const fullRegression = linearRegression(values);
-  const recentRegression = linearRegression(recentValues(values, MIN_WINDOW_SIZE));
-  const medianValues = recentValues(values, 5).sort((a, b) => a - b);
-  return [
-    {
-      name: "LINEAR_REGRESSION",
-      predicted: fullRegression?.predicted ?? 0,
-      slope: fullRegression?.slope ?? 0,
-      intercept: fullRegression?.intercept ?? 0,
-    },
-    {
-      name: "RECENT_5_MONTH_LINEAR_REGRESSION",
-      predicted: recentRegression?.predicted ?? 0,
-      slope: recentRegression?.slope ?? 0,
-      intercept: recentRegression?.intercept ?? 0,
-    },
-    {
-      name: "RECENT_3_MONTH_AVERAGE",
-      predicted: recentAverage(values),
-      slope: null,
-      intercept: null,
-    },
-    { name: 'RECENT_WEIGHTED_LINEAR_REGRESSION', ...weightedLinearRegression(values) },
-    { name: 'RECENT_5_MONTH_MEDIAN', predicted: medianValues[Math.floor(medianValues.length / 2)], slope: null, intercept: null },
-    { name: 'LAST_MONTH_CONSUMPTION', predicted: values.at(-1), slope: null, intercept: null },
-  ];
-}
-
-export function selectLegacyForecastModel(values) {
-  const legacyNames = ['LINEAR_REGRESSION', 'RECENT_5_MONTH_LINEAR_REGRESSION', 'RECENT_3_MONTH_AVERAGE'];
-  const candidates = forecastCandidates(values).filter((candidate) => legacyNames.includes(candidate.name));
-  if (candidates.length === 0) return null;
-
-  // Compare each candidate with known, later months. This rolling back-test
-  // avoids choosing a model merely because it fits old data nicely.
-  const scores = new Map(candidates.map((candidate) => [candidate.name, { error: 0, count: 0 }]));
-  for (let targetIndex = MIN_WINDOW_SIZE; targetIndex < values.length; targetIndex += 1) {
-    const training = values.slice(0, targetIndex);
-    const actual = values[targetIndex];
-    for (const candidate of forecastCandidates(training).filter((candidate) => legacyNames.includes(candidate.name))) {
-      const score = scores.get(candidate.name);
-      score.error += Math.abs(candidate.predicted - actual);
-      score.count += 1;
-    }
-  }
-
-  // With fewer than six readings no holdout month exists, so retain the
-  // established straight-line forecast rather than overfitting a tiny sample.
-  const eligible = candidates.filter((candidate) => scores.get(candidate.name).count > 0);
-  if (eligible.length === 0) return candidates[0];
-  return eligible.sort((left, right) => {
-    const leftScore = scores.get(left.name);
-    const rightScore = scores.get(right.name);
-    const difference = (leftScore.error / leftScore.count) - (rightScore.error / rightScore.count);
-    return Math.abs(difference) < 0.000001 ? candidates.indexOf(left) - candidates.indexOf(right) : difference;
-  })[0];
-}
-
-export function selectForecastModel(values) {
-  const candidates = forecastCandidates(values);
-  if (!candidates.length) return null;
-  if (values.length - MIN_WINDOW_SIZE < 2) return candidates[0];
-  const preference = ['LAST_MONTH_CONSUMPTION', 'RECENT_3_MONTH_AVERAGE', 'RECENT_5_MONTH_MEDIAN',
-    'LINEAR_REGRESSION', 'RECENT_5_MONTH_LINEAR_REGRESSION', 'RECENT_WEIGHTED_LINEAR_REGRESSION'];
-  const errors = new Map(candidates.map((candidate) => [candidate.name, 0]));
-  for (let target = MIN_WINDOW_SIZE; target < values.length; target += 1) {
-    for (const candidate of forecastCandidates(values.slice(0, target))) {
-      errors.set(candidate.name, errors.get(candidate.name) + Math.abs(candidate.predicted - Number(values[target])));
-    }
-  }
-  return [...candidates].sort((a, b) => {
-    const difference = (errors.get(a.name) - errors.get(b.name)) / (values.length - MIN_WINDOW_SIZE);
-    return Math.abs(difference) <= 0.000001 ? preference.indexOf(a.name) - preference.indexOf(b.name) : difference;
-  })[0];
-}
-
-export function selectStableForecastModel(values) {
-  const candidates = forecastCandidates(values);
-  if (!candidates.length) return null;
-  // Keep the established warm-up rule: two earlier comparison months are
-  // needed before using a method other than full-window regression.
-  if (values.length - MIN_WINDOW_SIZE < 2) return candidates[0];
-  const normalized = values.map(numeric);
-  const regression = candidates[0];
-  // An exact observed linear trend supports extrapolation. Irregular histories
-  // have too few holdouts to reliably pick one of six competing methods.
-  const exactTrend = regression.slope !== 0 && normalized.every((value, index) =>
-    Math.abs(value - (regression.intercept + regression.slope * index)) <= 0.000001);
-  if (exactTrend) return regression;
-  const stableNames = ['LAST_MONTH_CONSUMPTION', 'RECENT_3_MONTH_AVERAGE', 'RECENT_5_MONTH_MEDIAN'];
-  const stable = candidates.filter((candidate) => stableNames.includes(candidate.name));
-  return {
-    name: 'STABLE_RECENT_ENSEMBLE',
-    predicted: stable.reduce((sum, candidate) => sum + candidate.predicted, 0) / stable.length,
-    slope: null,
-    intercept: null,
-  };
-}
-
-// Receives the consecutive, valid, source-bounded training window from buildForecast.
-// Each event sees only its own five preceding months, never later observations.
-export function selectRegressionFirstForecastModel(readings) {
-  const candidates = forecastCandidates(readings.map((row) => row.consumption));
-  if (!candidates.length) return null;
-  for (let index = readings.length - 1; index >= Math.max(0, readings.length - 3); index -= 1) {
-    if (index < usageReviewRule.historyMonths) continue;
-    const change = classifyUsageChange(
-      readings.slice(index - usageReviewRule.historyMonths, index).map((row) => row.consumption),
-      readings[index].consumption,
-    );
-    if (!change || !['USAGE_SPIKE', 'ZERO_AFTER_REGULAR_USE'].includes(change.type)) continue;
-    const month = new Date(readings[index].periodStart).toLocaleDateString('en-US', {
-      month: 'short', year: 'numeric', timeZone: 'UTC',
-    });
-    const event = change.type === 'USAGE_SPIKE' ? 'unusually high consumption' : 'unexpected zero consumption';
-    const stable = candidates.filter((candidate) =>
-      ['LAST_MONTH_CONSUMPTION', 'RECENT_3_MONTH_AVERAGE', 'RECENT_5_MONTH_MEDIAN'].includes(candidate.name));
-    return {
-      name: 'STABLE_RECENT_ENSEMBLE',
-      predicted: stable.reduce((sum, candidate) => sum + candidate.predicted, 0) / stable.length,
-      slope: null,
-      intercept: null,
-      reason: `Stable Recent Months: ${event} in ${month}, within the latest three months.`,
-    };
-  }
-  return { ...candidates[0], reason: 'Linear Regression: no qualifying spike or unexpected zero detected in the latest three months (five prior valid months required).' };
 }
 
 export function selectConsecutiveReadings(history, windowSize = MAX_WINDOW_SIZE) {
@@ -291,49 +122,139 @@ export function selectConsecutiveReadings(history, windowSize = MAX_WINDOW_SIZE)
   return segment;
 }
 
-export function buildForecast(history, { waterRate = 0, minWindow = MIN_WINDOW_SIZE, maxWindow = MAX_WINDOW_SIZE,
-  sourceMonth, policy = ACTIVE_FORECAST_POLICY } = {}) {
-  const sorted = [...(history || [])].filter((row) => !sourceMonth || monthIndex(row.periodStart) <= monthIndex(sourceMonth))
-    .sort((a, b) => monthIndex(a.periodStart) - monthIndex(b.periodStart));
-  const latest = sorted.at(-1);
-  if (!latest) {
-    return { status: "INSUFFICIENT_DATA", reason: "No meter readings are available.", sampleCount: 0 };
+export function buildRidgeFeatures(history, {
+  unitId, sourceMonth, area, minWindow = MIN_WINDOW_SIZE, cycleMonthLabel, occupancyHistory, cycleInputs,
+}) {
+  const source = monthIndex(sourceMonth);
+  const first = monthIndex(RIDGE_HISTORY_START);
+  const available = history.filter(row => {
+    const month = monthIndex(row.periodStart);
+    return month >= first && month <= source;
+  });
+  const sourceReading = available.find(row => monthIndex(row.periodStart) === source);
+  if (sourceReading && sourceReading.validationStatus !== 'VALID') {
+    return { status: 'FLAGGED_READING', reason: 'The latest meter reading requires review.', sampleCount: 0 };
   }
-  if (sourceMonth && monthIndex(latest.periodStart) !== monthIndex(sourceMonth)) {
-    return { status: 'INSUFFICIENT_DATA', reason: 'A valid reading is required in the forecast source month.', sampleCount: 0 };
+  const selected = sourceReading ? selectConsecutiveReadings(available) : [];
+  const sampleCount = selected.length;
+  if (sampleCount < minWindow) {
+    return { status: 'INSUFFICIENT_DATA', sampleCount,
+      reason: `${sampleCount} of ${minWindow} required consecutive valid months are available through the source month.` };
   }
-  if (latest.validationStatus !== "VALID") {
-    return { status: "FLAGGED_READING", reason: "The latest meter reading requires review.", sampleCount: 0 };
+  const six = selected.slice(-6);
+  const volumes = six.map(row => Number(row.consumption));
+  const recent = volumes.slice(-3);
+  const priorYearMonth = source + 1 - 12;
+  const lastYear = available.find(row => row.validationStatus === 'VALID' &&
+    monthIndex(row.periodStart) === priorYearMonth);
+  const lastYearUsage = numeric(lastYear?.consumption);
+  const lag12 = lastYearUsage !== null && lastYearUsage >= 0 ? lastYearUsage : null;
+  const targetAngle = 2 * Math.PI * ((source + 1) % 12) / 12;
+  const cycleDays = meterCycleDays(source + 1, cycleMonthLabel);
+  const dailyFeatures = {};
+  if (cycleDays !== null) {
+    const days = six.map(row => meterCycleDays(monthIndex(row.periodStart), cycleMonthLabel));
+    const dailyRates = volumes.map((volume, index) => volume / days[index]);
+    Object.assign(dailyFeatures, {
+      cycle_days: cycleDays,
+      daily_lag_1: dailyRates.at(-1),
+      daily_lag_2: dailyRates.at(-2),
+      daily_mean_3: (recent[0] + recent[1] + recent[2]) / (days.at(-1) + days.at(-2) + days.at(-3)),
+      daily_lag_12: lag12 === null ? null : lag12 / meterCycleDays(priorYearMonth, cycleMonthLabel),
+      daily_median_6: dailyRates.length === 6 ? median(dailyRates) : null,
+    });
   }
+  const features = {
+    unitId: String(unitId),
+    lag_1: recent[2],
+    mean_3: (recent[0] + recent[1] + recent[2]) / 3,
+    lag_2: recent[1],
+    area: Number.isFinite(area) && area > 0 ? area : null,
+    month_sin: Math.sin(targetAngle),
+    month_cos: Math.cos(targetAngle),
+    lag_12: lag12,
+    median_6: volumes.length === 6 ? median(volumes) : null,
+    ...dailyFeatures,
+    ...occupancyCycleFeatures(occupancyHistory, source + 1, cycleMonthLabel, Boolean(cycleInputs)),
+  };
+  if (cycleInputs) Object.assign(features, buildRegisteredFeatures({ ...features, ...cycleInputs(source + 1) }));
+  return { status: 'READY', sampleCount, features };
+}
 
-  // Pulls up to 12 consecutive months if available
-  const selected = selectConsecutiveReadings(sorted, maxWindow);
-
-  // Fails only if fewer than 5 consecutive months exist
-  if (selected.length < minWindow) {
-    return {
-      status: "INSUFFICIENT_DATA",
-      reason: `At least ${minWindow} consecutive valid monthly readings are required.`,
-      sampleCount: selected.length,
-    };
+export function buildRidgeForecast(history, { unitId, sourceMonth, waterRate, artifact, occupancyHistory, cycleInputs, trackDetails }) {
+  const readings = artifact?.excludedMonths?.length
+    ? history.filter(row => !artifact.excludedMonths.includes(String(row.periodStart).slice(0, 7) + '-01'))
+    : history;
+  const status = buildRidgeFeatures(readings, { unitId, sourceMonth, area: artifact?.verifiedAreas?.[String(unitId)],
+    cycleMonthLabel: artifact?.cycleMonthLabel, occupancyHistory, cycleInputs });
+  if (status.status !== 'READY') return { ...status, modelName: RIDGE_MODEL_NAME };
+  const explanation = artifact && explainRidge(status.features, artifact.models, Boolean(trackDetails));
+  const result = explanation?.prediction;
+  if (!Number.isFinite(result)) {
+    return { status: 'INSUFFICIENT_DATA', sampleCount: status.sampleCount, modelName: RIDGE_MODEL_NAME,
+      reason: 'The Ridge Regression model is unavailable.' };
   }
-
-  const selectModel = policy === 'stable' ? selectStableForecastModel
-    : policy === 'revised' ? selectForecastModel : selectLegacyForecastModel;
-  const model = policy === 'regression_first' ? selectRegressionFirstForecastModel(selected)
-    : selectModel(selected.map((reading) => reading.consumption));
-  if (!model) return { status: 'INSUFFICIENT_DATA', reason: 'Valid numeric readings are required.', sampleCount: selected.length };
-  const predictedConsumption = Number(model.predicted.toFixed(3));
-
+  const predictedConsumption = Number(result.toFixed(3));
+  const estimatedWaterCharge = Number((predictedConsumption * (numeric(waterRate) ?? 0)).toFixed(2));
+  // Match the persisted precision so an unusable estimate cannot interrupt billing.
+  if (predictedConsumption >= 1e9 || !Number.isFinite(estimatedWaterCharge) || Math.abs(estimatedWaterCharge) >= 1e10) {
+    return { status: 'INSUFFICIENT_DATA', sampleCount: status.sampleCount, modelName: RIDGE_MODEL_NAME,
+      reason: 'Ridge Regression did not produce a usable estimate.' };
+  }
   return {
-    status: "READY",
-    reason: model.reason ?? null,
-    sampleCount: selected.length,
+    status: 'READY',
+    sampleCount: status.sampleCount,
     predictedConsumption,
-    estimatedWaterCharge: Number((predictedConsumption * numeric(waterRate || 0)).toFixed(2)),
-    modelName: model.name,
-    slope: model.slope,
-    intercept: model.intercept,
+    estimatedWaterCharge,
+    modelName: RIDGE_MODEL_NAME,
+    reason: `Ridge Regression model ${artifact.modelVersion}.`,
+    ...(trackDetails ? { details: {
+      version: explanation.model === artifact.models[0] && artifact.report?.active.id !== 'existing'
+        ? artifact.report?.active.version || artifact.modelVersion : artifact.modelVersion,
+      features: explanation.model.features.map(term => term.name), alpha: explanation.model.alpha,
+      trainingRows: explanation.model.trainingRows ?? null, trainedAt: artifact.trainedAt ?? null,
+      trainedThrough: artifact.trainedThroughMonth ?? sourceMonth, intercept: explanation.model.intercept,
+      multiplier: explanation.multiplier, contributions: explanation.contributions,
+    } } : {}),
+  };
+}
+
+export function fitMeterRidgeArtifact(historyByUnit, {
+  sourceMonth, areas = {}, excludedMonths = [], localPreview = false, cycleMonthLabel = null,
+  occupancyByUnit = new Map(), cycleInputs, compareFactors = false, incumbent = null, locked = false,
+}) {
+  const excluded = new Set(excludedMonths);
+  const examples = [];
+  for (const [unitId, history] of historyByUnit) {
+    const eligible = history.filter(row => row.periodStart >= RIDGE_HISTORY_START && row.periodStart <= sourceMonth &&
+      !excluded.has(row.periodStart.slice(0, 7) + '-01'));
+    for (let index = 3; index < eligible.length; index += 1) {
+      const actual = numeric(eligible[index].consumption);
+      const prior = eligible[index - 1];
+      if (eligible[index].validationStatus !== 'VALID' || actual === null || actual < 0 ||
+          monthIndex(eligible[index].periodStart) !== monthIndex(prior.periodStart) + 1) continue;
+
+      // Shorter training examples let the first five-month source use a fitted model.
+      // The forecast itself still needs five consecutive readings for the unit.
+      const previous = eligible.slice(Math.max(0, index - MAX_WINDOW_SIZE), index);
+      const { features, sampleCount } = buildRidgeFeatures(previous, {
+        unitId, sourceMonth: prior.periodStart, area: areas[unitId], minWindow: 3, cycleMonthLabel,
+        occupancyHistory: occupancyByUnit.get(String(unitId)), cycleInputs,
+      });
+      if (features) examples.push({
+        ...features, actual, targetMonth: eligible[index].periodStart.slice(0, 7) + '-01',
+        score: sampleCount >= MIN_WINDOW_SIZE && (actual > 0 || eligible.slice(0, index)
+          .some(row => row.validationStatus === 'VALID' && Number(row.consumption) > 0)),
+      });
+    }
+  }
+  const mode = localPreview ? 'local-preview' : 'meter-history';
+  const legacy = selectMeterRidgeModels(examples);
+  const result = compareFactors ? evaluateForecastPolicy(examples, legacy.models, incumbent, { locked }) : legacy;
+  return {
+    ...result, verifiedAreas: areas, excludedMonths, cycleMonthLabel,
+    ...(compareFactors ? { trainedAt: new Date().toISOString() } : {}),
+    modelVersion: `${mode}-through-${sourceMonth}`,
   };
 }
 
@@ -359,14 +280,27 @@ export function calculateAccuracy(rows, { round = true } = {}) {
   };
 }
 
-export async function regenerateForecasts(client, billingPeriodId) {
+async function getForecastPolicyContext(client, ridge) {
+  const compareFactors = await supportsFactorEvaluation(client);
+  const cycleMonthLabel = ridge?.artifact?.cycleMonthLabel ?? ridgeCycleMonthLabel();
+  return {
+    compareFactors, cycleMonthLabel,
+    occupancyByUnit: cycleMonthLabel ? await loadOccupancyHistory(client) : new Map(),
+    cycleInputs: compareFactors ? await loadCycleInputContext(client, cycleMonthLabel) : null,
+  };
+}
+
+export async function regenerateForecasts(client, billingPeriodId, {
+  ridge = getRidgeRelease(), context = null, preserveIfUnchanged = false,
+} = {}) {
   const periodResult = await client.query(
     `SELECT id, period_start AS "periodStart", water_rate_per_cubic_m AS "waterRate"
     FROM billing_periods p WHERE id = $1 AND ${analyticsPeriodCondition('p')}`,
     [billingPeriodId],
   );
   const period = periodResult.rows[0];
-  if (!period) return;
+  const cutoff = forecastRebuildCutover(ridge);
+  if (!period || (cutoff && monthIndex(period.periodStart) < monthIndex(cutoff))) return;
 
   const readingsResult = await client.query(
     `SELECT m.unit_id AS "unitId", p.period_start AS "periodStart",
@@ -375,10 +309,11 @@ export async function regenerateForecasts(client, billingPeriodId) {
     FROM meter_readings m
     JOIN billing_periods p ON p.id = m.billing_period_id
     WHERE p.period_start <= $1 AND ${analyticsPeriodCondition('p')}
+      AND ${ridgeObservedPeriodCondition('p')} AND p.period_start >= '${RIDGE_HISTORY_START}'
     ORDER BY m.unit_id, p.period_start`,
     [period.periodStart],
   );
-  const unitsResult = await client.query("SELECT id FROM units ORDER BY id");
+  const unitsResult = await client.query("SELECT id, billable_area_sqm::float8 AS area FROM units ORDER BY id");
   const historyByUnit = new Map();
   for (const reading of readingsResult.rows) {
     const key = Number(reading.unitId);
@@ -386,35 +321,99 @@ export async function regenerateForecasts(client, billingPeriodId) {
     historyByUnit.get(key).push(reading);
   }
 
+  let artifact = ridge?.artifact;
+  const { compareFactors, cycleMonthLabel, occupancyByUnit, cycleInputs } = context ?? await getForecastPolicyContext(client, ridge);
+  const historyFit = !ridge || (ridge.localPreview &&
+      (!artifact || monthIndex(period.periodStart) < monthIndex(artifact.firstSourceMonth)));
+  let report;
+  if (historyFit || compareFactors) {
+    const incumbent = compareFactors && historyFit ? await readFactorPolicy(client, period.periodStart) : null;
+    const fitted = fitMeterRidgeArtifact(historyByUnit, {
+      sourceMonth: period.periodStart,
+      areas: Object.fromEntries(unitsResult.rows.filter(unit => unit.area > 0).map(unit => [unit.id, unit.area])),
+      excludedMonths: artifact?.excludedMonths, localPreview: ridge?.localPreview,
+      cycleMonthLabel, occupancyByUnit, cycleInputs, compareFactors, incumbent, locked: !historyFit,
+    });
+    if (historyFit) artifact = fitted;
+    report = fitted.report;
+    if (report && !historyFit) {
+      report.active = { id: 'approved_artifact', fields: artifact?.models[0]?.features.map(term => term.name) ?? [],
+        alpha: artifact?.models[0]?.alpha ?? null, version: artifact?.modelVersion ?? null };
+    }
+    if (report) await writeFactorReport(client, billingPeriodId, period.periodStart, report);
+  }
+  if (preserveIfUnchanged && !report?.promoted) {
+    const { rows: [saved] } = await client.query('SELECT EXISTS (SELECT 1 FROM billing_forecasts WHERE based_on_period_id=$1) AS present', [billingPeriodId]);
+    if (saved?.present) return { report, preserved: true };
+  }
+
   await client.query("DELETE FROM billing_forecasts WHERE based_on_period_id = $1", [billingPeriodId]);
   const forecastMonth = nextMonthStart(period.periodStart);
+  const details = [];
   for (const unit of unitsResult.rows) {
-    const forecast = buildForecast(historyByUnit.get(Number(unit.id)) || [], { waterRate: period.waterRate, sourceMonth: period.periodStart });
+    const history = historyByUnit.get(Number(unit.id)) || [];
+    const options = { unitId: unit.id, waterRate: period.waterRate, sourceMonth: period.periodStart };
+    const forecast = buildRidgeForecast(history, { ...options, artifact, occupancyHistory: occupancyByUnit.get(String(unit.id)),
+      cycleInputs, trackDetails: compareFactors });
+    if (forecast.details) details.push({ unitId: unit.id, details: forecast.details });
     await client.query(
       `INSERT INTO billing_forecasts
         (unit_id, based_on_period_id, forecast_for_month, predicted_consumption,
         estimated_water_charge, model_name, sample_count, slope, intercept, forecast_status, status_reason)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
       [unit.id, billingPeriodId, forecastMonth, forecast.predictedConsumption ?? null,
-        forecast.estimatedWaterCharge ?? null, forecast.modelName ?? "LINEAR_REGRESSION",
-        forecast.sampleCount, forecast.slope ?? null, forecast.intercept ?? null,
+        forecast.estimatedWaterCharge ?? null, RIDGE_MODEL_NAME,
+        forecast.sampleCount, null, null,
         forecast.status, forecast.reason],
     );
   }
+  if (compareFactors) await saveForecastDetails(client, billingPeriodId, details);
+  return { report, preserved: false };
 }
 
 export async function regenerateForecastsFromPeriod(client, billingPeriodId) {
   const periods = await client.query(
     `SELECT id FROM billing_periods p
     WHERE period_start >= (SELECT period_start FROM billing_periods WHERE id = $1)
-       AND ${analyticsPeriodCondition('p')}
+        AND ${analyticsPeriodCondition('p')}
+        AND ($2::date IS NULL OR period_start >= $2::date)
     ORDER BY period_start`,
-    [billingPeriodId],
+    [billingPeriodId, forecastRebuildCutover()],
   );
-  for (const period of periods.rows) await regenerateForecasts(client, period.id);
+  if (!periods.rows.length) return;
+  const ridge = getRidgeRelease();
+  const context = await getForecastPolicyContext(client, ridge);
+  for (const period of periods.rows) await regenerateForecasts(client, period.id, { ridge, context });
 }
 
-export { MIN_WINDOW_SIZE, MAX_WINDOW_SIZE, WINDOW_SIZE };
+export function forecastOccupancyBaseline(first, label = ridgeCycleMonthLabel()) {
+  if (!first) return null;
+  const cycle = meterCycleBounds(monthIndex(first), label);
+  return cycle ? new Date(cycle.opening).toISOString().slice(0, 10) : first;
+}
+
+export async function reevaluateLatestForecast(pool, actorUserId = null) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    if (!await supportsFactorEvaluation(client)) throw Object.assign(new Error('Apply the forecast factor migration first.'), { status: 409 });
+    const { rows: [period] } = await client.query(`SELECT p.id FROM billing_periods p WHERE ${analyticsPeriodCondition('p')}
+      AND ${ridgeObservedPeriodCondition('p')} AND ($1::date IS NULL OR p.period_start >= $1)
+      ORDER BY p.period_start DESC LIMIT 1 FOR UPDATE`, [forecastRebuildCutover()]);
+    const result = period ? await regenerateForecasts(client, period.id, { preserveIfUnchanged: true }) : null;
+    if (actorUserId && period) {
+      await writeAuditLog({ client, actorUserId, entityName: 'ANALYTICS', action: 'EVALUATE_FORECAST_FACTORS',
+        newValues: { sourcePeriodId: period.id, active: result?.report?.active?.id, preserved: result?.preserved } });
+    }
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
 // #endregion
 
@@ -551,7 +550,8 @@ export function buildPrescriptiveRecommendations({ forecast, history = [], conte
     ? positiveBaseline.reduce((sum, consumption) => sum + consumption, 0) / positiveBaselineCount
     : null;
 
-  if (forecast.status === 'INSUFFICIENT_DATA') {
+  if (forecast.status === 'INSUFFICIENT_DATA' &&
+      (forecast.sampleCount == null || Number(forecast.sampleCount) < MIN_WINDOW_SIZE)) {
     const validWindow = selectConsecutiveReadings(history, MIN_WINDOW_SIZE);
     const sampleCount = Math.min(Number(forecast.sampleCount ?? validWindow.length) || 0, MIN_WINDOW_SIZE);
     const missingMonths = Math.max(MIN_WINDOW_SIZE - sampleCount, 1);
@@ -794,10 +794,6 @@ function forecastEvaluationValidNumber(value) {
   !(typeof value === 'string' && value.trim() === '') && Number.isFinite(Number(value)) && Number(value) >= 0;
 }
 
-function monthStart(value) {
-  return `${String(value).slice(0, 7)}-01`;
-}
-
 export function validEvaluationPair(row) {
   return row.status === 'READY' && row.actualValidationStatus === 'VALID' &&
   forecastEvaluationValidNumber(row.predictedConsumption) && forecastEvaluationValidNumber(row.actualConsumption);
@@ -815,12 +811,12 @@ function groupHistory(readings) {
 
 export function evaluationBaselines(history, sourceMonth) {
   const training = history.filter((reading) => reading.periodStart <= sourceMonth);
-  const forecast = buildForecast(training, { sourceMonth, policy: 'legacy' });
-  if (forecast.status !== 'READY') return null;
-  const candidates = forecastCandidates(selectConsecutiveReadings(training).map((reading) => reading.consumption));
+  const selected = selectConsecutiveReadings(training);
+  if (selected.length < MIN_WINDOW_SIZE || monthIndex(selected.at(-1).periodStart) !== monthIndex(sourceMonth)) return null;
+  const recent = selected.slice(-3).map(reading => Number(reading.consumption));
   return {
-    lastMonth: candidates.find((candidate) => candidate.name === 'LAST_MONTH_CONSUMPTION').predicted,
-    recentAverage: candidates.find((candidate) => candidate.name === 'RECENT_3_MONTH_AVERAGE').predicted
+    lastMonth: recent[2],
+    recentAverage: (recent[0] + recent[1] + recent[2]) / 3,
   };
 }
 
@@ -869,132 +865,6 @@ export function summarizeEvaluationHistory(diagnostics, readings) {
         recentAverage: calculateAccuracy(paired.map((row) => ({ ...row, predictedConsumption: row.baselines.recentAverage })))
       } };
   });
-}
-
-export function benchmarkDataset(dataset) {
-  const byUnit = groupHistory(dataset.readings);
-  const actuals = new Map(dataset.readings.map((row) => [`${row.unitId}:${monthStart(row.periodStart)}`, row]));
-  const periodMonths = new Set(dataset.periods.map((period) => monthStart(period.periodStart)));
-  const captured = new Map((dataset.baseline || []).map((row) => [`${row.unitId}:${row.basedOnPeriodId}`, row]));
-  const pairs = [];
-  const coverage = [];
-  for (const period of dataset.periods) {
-    const targetMonth = nextMonthStart(period.periodStart);
-    if (!periodMonths.has(targetMonth)) continue;
-    let evaluatedCount = 0;
-    for (const unit of dataset.units) {
-      const history = (byUnit.get(String(unit.unitId)) || []).filter((row) => row.periodStart <= period.periodStart);
-      const actual = actuals.get(`${unit.unitId}:${targetMonth}`);
-      const current = captured.get(`${unit.unitId}:${period.id}`) || buildForecast(history, { sourceMonth: period.periodStart, policy: 'legacy' });
-      const revised = buildForecast(history, { sourceMonth: period.periodStart, policy: 'revised' });
-      const baselines = evaluationBaselines(history, period.periodStart);
-      if (!actual || actual.validationStatus !== 'VALID' || !forecastEvaluationValidNumber(actual.consumption) ||
-      current.status !== 'READY' || !forecastEvaluationValidNumber(current.predictedConsumption) ||
-      revised.status !== 'READY' || !baselines) continue;
-      evaluatedCount += 1;
-      pairs.push({ unitId: unit.unitId, unitNumber: unit.unitNumber, forecastForMonth: targetMonth,
-        actualConsumption: Number(actual.consumption), sourceMonth: period.periodStart,
-        predictions: { current: current.predictedConsumption, revised: revised.predictedConsumption,
-          lastMonth: baselines.lastMonth, recentAverage: baselines.recentAverage },
-        models: { current: current.modelName, revised: revised.modelName }
-      });
-    }
-    coverage.push({ forecastForMonth: targetMonth, evaluatedCount, excludedCount: dataset.units.length - evaluatedCount });
-  }
-  const methods = ['current', 'revised', 'lastMonth', 'recentAverage'];
-  const score = (rows, method, round = true) => calculateAccuracy(rows.map((row) => ({
-    actualConsumption: row.actualConsumption, predictedConsumption: row.predictions[method]
-  })), { round });
-  const metrics = (rows) => Object.fromEntries(methods.map((method) => [method, score(rows, method)]));
-  const current = score(pairs, 'current', false);
-  const revised = score(pairs, 'revised', false);
-  const passed = pairs.length > 0 && current.wape !== null && revised.wape !== null &&
-  revised.mae < current.mae && revised.wape < current.wape && revised.rmse <= current.rmse;
-  const monthly = coverage.map((row) => ({ ...row, metrics: metrics(pairs.filter((pair) => pair.forecastForMonth === row.forecastForMonth)) }));
-  const latest = monthly.filter((row) => row.evaluatedCount > 0).at(-1) || null;
-  const errorsByUnit = new Map();
-  for (const pair of pairs) {
-    const row = errorsByUnit.get(String(pair.unitId)) || { unitId: pair.unitId, unitNumber: pair.unitNumber, currentError: 0, revisedError: 0 };
-    row.currentError += Math.abs(pair.predictions.current - pair.actualConsumption);
-    row.revisedError += Math.abs(pair.predictions.revised - pair.actualConsumption);
-    errorsByUnit.set(String(pair.unitId), row);
-  }
-  return { capturedAt: dataset.capturedAt, evaluationType: 'RETROSPECTIVE',
-    months: dataset.periods.map((period) => period.periodStart), aggregate: metrics(pairs), monthly, latest,
-    acceptance: { passed, rule: 'Lower aggregate MAE and WAPE, with no increase in RMSE on identical pairs.' },
-    topErrorUnits: [...errorsByUnit.values()].sort((a, b) => b.currentError - a.currentError).slice(0, 10), pairs
-  };
-}
-
-// #endregion
-
-// #region Forecast policy comparisons
-
-const policies = ['stable', 'regression_first'];
-const validActual = (row) => row?.validationStatus === 'VALID'
-  && row.consumption !== null && row.consumption !== undefined && typeof row.consumption !== 'boolean'
-  && !(typeof row.consumption === 'string' && row.consumption.trim() === '')
-  && Number.isFinite(Number(row.consumption)) && Number(row.consumption) >= 0;
-const countModels = (forecasts) => forecasts.reduce((counts, forecast) => {
-  const key = forecast.status === 'READY' ? forecast.modelName : 'NO_FORECAST';
-  counts[key] = (counts[key] || 0) + 1;
-  return counts;
-}, {});
-
-// Rebuild both policies on identical source-bounded history. No error-based exclusions.
-export function compareForecastPolicies(dataset) {
-  const periods = [...dataset.periods].sort((a, b) => monthIndex(a.periodStart) - monthIndex(b.periodStart));
-  const byUnit = new Map(dataset.units.map((unit) => [String(unit.unitId), []]));
-  const actuals = new Map();
-  for (const row of dataset.readings) {
-    byUnit.get(String(row.unitId))?.push(row);
-    actuals.set(`${row.unitId}:${monthIndex(row.periodStart)}`, row);
-  }
-  const pairs = [];
-  const monthly = [];
-  const latest = {};
-  let eligibilityMismatchCount = 0;
-  for (const period of periods) {
-    const monthPairs = [];
-    const forecasts = Object.fromEntries(policies.map((policy) => [policy, []]));
-    const exclusions = { missingActual: 0, invalidOrFlaggedActual: 0, unavailableForecast: 0 };
-    for (const unit of dataset.units) {
-      const history = byUnit.get(String(unit.unitId)) || [];
-      const results = Object.fromEntries(policies.map((policy) => [policy, buildForecast(history, {
-        sourceMonth: period.periodStart, waterRate: period.waterRate, policy,
-      })]));
-      for (const policy of policies) forecasts[policy].push(results[policy]);
-      if (results.stable.status !== results.regression_first.status) eligibilityMismatchCount += 1;
-      const actual = actuals.get(`${unit.unitId}:${monthIndex(period.periodStart) + 1}`);
-      if (!actual) { exclusions.missingActual += 1; continue; }
-      if (!validActual(actual)) { exclusions.invalidOrFlaggedActual += 1; continue; }
-      if (policies.some((policy) => results[policy].status !== 'READY')) {
-        exclusions.unavailableForecast += 1; continue;
-      }
-      monthPairs.push({ unitId: unit.unitId, unitNumber: unit.unitNumber,
-        sourceMonth: period.periodStart, forecastForMonth: nextMonthStart(period.periodStart),
-        actualConsumption: Number(actual.consumption),
-        predictions: Object.fromEntries(policies.map((policy) => [policy, results[policy].predictedConsumption])),
-        models: Object.fromEntries(policies.map((policy) => [policy, results[policy].modelName])),
-      });
-    }
-    pairs.push(...monthPairs);
-    const metrics = Object.fromEntries(policies.map((policy) => [policy, calculateAccuracy(monthPairs.map((row) => ({
-      actualConsumption: row.actualConsumption, predictedConsumption: row.predictions[policy],
-    })))]));
-    monthly.push({ sourceMonth: period.periodStart, forecastForMonth: nextMonthStart(period.periodStart),
-      evaluatedCount: monthPairs.length, exclusions, metrics });
-    latest.sourceMonth = period.periodStart;
-    latest.forecastForMonth = nextMonthStart(period.periodStart);
-    latest.modelCounts = Object.fromEntries(policies.map((policy) => [policy, countModels(forecasts[policy])]));
-  }
-  return { capturedAt: dataset.capturedAt, evaluationType: 'RETROSPECTIVE',
-    rule: 'Identical valid unit/month pairs, including actual zeros and spikes; no error-based exclusions.',
-    evaluatedCount: pairs.length, eligibilityMismatchCount,
-    aggregate: Object.fromEntries(policies.map((policy) => [policy, {
-      ...calculateAccuracy(pairs.map((row) => ({ actualConsumption: row.actualConsumption, predictedConsumption: row.predictions[policy] }))),
-      modelCounts: countModels(pairs.map((row) => ({ status: 'READY', modelName: row.models[policy] }))),
-    }])), latest: periods.length ? latest : null, monthly, pairs };
 }
 
 // #endregion
@@ -1189,7 +1059,8 @@ export async function refreshAnalyticsForecasts(pool, {
     await client.query('BEGIN');
     // Chronological rebuild and recommendations share a single transaction.
     const periods = await client.query(`SELECT p.id FROM billing_periods p
-      WHERE ${analyticsPeriodCondition('p')} ORDER BY p.period_start FOR UPDATE`);
+      WHERE ${analyticsPeriodCondition('p')} AND ($1::date IS NULL OR p.period_start >= $1::date)
+      ORDER BY p.period_start FOR UPDATE`, [forecastRebuildCutover()]);
     for (const period of periods.rows) await generate(client, period.id);
     if (periods.rows.length) {
       await recommend(client);

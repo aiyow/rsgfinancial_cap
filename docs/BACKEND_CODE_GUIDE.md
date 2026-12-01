@@ -219,20 +219,17 @@ Migration `045` stores ordered images in `payment_receipt_images` and backfills 
 
 ## 6. Forecasts and recommendations
 
-[analytics.js](../backend/services/analytics.js) contains predictive models, prescriptive recommendations, usage review, benchmarks and staff guidance in separate comment sections. [analyticsRoutes.js](../backend/routes/analyticsRoutes.js) assembles visible history/diagnostics.
+[analytics.js](../backend/services/analytics.js) contains Ridge forecasts, prescriptive recommendations, usage review, forecast evaluation, and staff guidance. [analyticsRoutes.js](../backend/routes/analyticsRoutes.js) assembles visible history and diagnostics.
 
 ### Current model
 
 1. Filter history to source month. Missing source-month reading is insufficient; flagged newest reading returns `FLAGGED_READING`.
 2. `selectConsecutiveReadings` walks backward until a gap, invalid row or 12-month maximum. Five valid consecutive rows are required.
-3. `ACTIVE_FORECAST_POLICY` is `regression_first`: full-window Linear Regression is primary.
-4. Check each of the latest three readings against its five preceding valid months. Without that baseline, it cannot trigger a switch. A spike must exceed the prior median by more than `max(3 m3, 75% of median, 3 times median absolute deviation)`. An unexpected zero requires prior median at least 1 m3 and three immediately preceding positive months. Ordinary drops and recurring zeros do not trigger a switch.
-5. While a qualifying event remains in that three-month window, `STABLE_RECENT_ENSEMBLE` averages last-month consumption, recent three-month average and recent five-month median. Return to regression after it expires; preserve all actual readings.
-6. Round consumption to three decimals and estimated charge to two; return `READY`, sample count, model name, selection explanation in `reason`, and applicable model parameters. Unavailable forecasts retain their eligibility reason and display as "No forecast".
+3. Fit Ridge using observations available through the source month. The default model uses the most recent usage and three-month mean. An approved Ridge artifact can supply pre-trained coefficients from its configured cutover.
+4. Round consumption to three decimals and the estimated water charge to two. Store the status, sample count, model name, and reason. Unavailable forecasts display as "No forecast".
+5. Evaluate optional Ridge artifacts against history-fitted Ridge and simple usage baselines. Forecast estimates do not create water charges.
 
-The `stable`, `legacy`, and `revised` policies remain available for comparisons; their presence does not make them the active default. Forecast estimates do not create real charges.
-
-Five consumptions `2, 4, 6, 8, 10` produce regression prediction 12. Fewer than five consecutive valid months produce no ready forecast. Valid zero is data, not missing input.
+A valid zero counts toward eligibility. Usage spikes and unexpected zeros feed usage review and recommendations. [Water forecasting details](WATER_FORECASTING.md)
 
 The eligibility section in [analytics.js](../backend/services/analytics.js) permits forwarded/closed live periods or explicitly visible historical periods for shared analytics. Its transactional refresh section rebuilds eligible source periods chronologically and recommendations in one transaction. Forwarding/import/refresh matter when saved forecasts appear stale.
 

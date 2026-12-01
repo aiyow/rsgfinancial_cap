@@ -8,7 +8,9 @@ import DashboardLayout, { EmptyRow, Panel } from '../../components/DashboardLayo
 import useAuth from '../../hooks/useAuth'
 import { apiRequest } from '../../services/api'
 import { chartNumber as number, connectForecastLine } from '../../utils/forecastChart'
+import { forecastModelLabel } from '../../utils/forecastModelLabel'
 import UnitWaterAnalytics from '../../components/UnitWaterAnalytics'
+import ForecastMonitoring, { ForecastExplanation } from '../../components/ForecastMonitoring'
 
 function valueOrDash(value, suffix = '') {
   return value === null || value === undefined ? '-' : `${Number(value).toFixed(2)}${suffix}`
@@ -125,11 +127,17 @@ export default function AnalyticsPage() {
     setConfirmation(null)
   }
 
+  async function refreshFactorResults() {
+    setData(await apiRequest('/api/analytics/overview', { token }))
+    setUnitAnalyticsVersion(current => current + 1)
+  }
+
   const metrics = data?.metrics || {}
   const latestEvaluation = data?.evaluationHistory?.find((row) => row.forecastForMonth === data.evaluationMonth)
   const zeroConsumptionExcludedUnits = latestEvaluation?.zeroConsumptionExcludedUnits ?? []
   const usageReview = latestEvaluation?.usageReview
-  const hasAnalyticsData = Boolean(data && ((data.latestForecast?.total || 0) > 0 || data.diagnostics.length > 0 || data.flaggedReadings.length > 0))
+  const hasAnalyticsData = Boolean(data && ((data.latestForecast?.total || 0) > 0 || data.diagnostics.length > 0 ||
+    data.flaggedReadings.length > 0 || data.chartSeries.length > 0))
   const rawChartData = (data?.chartSeries || []).map((row) => ({
     ...row,
     label: monthLabel(row.month),
@@ -171,20 +179,33 @@ export default function AnalyticsPage() {
 
       {data && !hasAnalyticsData ? (
         <Panel title="No analytics data yet" description="No analytics data yet. Import historical readings first.">
-          {user.role === 'COLLECTOR'
-            ? <Link to="/collector/history-import" className="inline-flex rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white">Open analytics import</Link>
-            : <EmptyRow message="A Billing Associate needs to import historical readings before analytics and predictions appear." />}
+          {user.role === 'SUPER_ADMIN'
+            ? <Link to="/super-admin/history-import" className="inline-flex rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white">Upload Water History</Link>
+            : <EmptyRow message="Ask a Super Admin to upload historical readings to start the analytics history." />}
         </Panel>
       ) : (
         <>
           <div className="mb-4 flex justify-end"><button type="button" onClick={() => setConfirmation({ type: 'REFRESH_FORECASTS' })} disabled={refreshingForecasts} className="inline-flex items-center gap-2 rounded-lg border border-emerald-600 bg-white px-4 py-2.5 text-sm font-bold text-emerald-700 transition hover:bg-emerald-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-60"><RefreshCw size={16} className={refreshingForecasts ? 'animate-spin' : ''} />{refreshingForecasts ? 'Refreshing forecasts...' : 'Refresh forecasts'}</button></div>
-          <Panel title="Latest forecast coverage" description="A unit needs five consecutive valid monthly readings after any meter reset or continuity break.">
+          <Panel
+            title={data?.latestForecast?.historicalPreview ? 'Imported history forecast coverage' : 'Latest forecast coverage'}
+            description={data?.latestForecast?.historicalPreview
+              ? `Based on the imported readings through ${month(data.latestForecast.basedOnPeriodStart)}.`
+              : 'A unit needs five consecutive valid monthly readings after any meter reset or continuity break.'}
+          >
             {!data ? <EmptyRow message="Loading forecast coverage..." /> : (
-              <div className="grid gap-4 sm:grid-cols-3">
-                <Metric label="Forecast month" value={month(data.latestForecast.forecastForMonth)} compact />
-                <Metric label="Ready" value={data.latestForecast.ready || 0} compact />
-                <Metric label="Excluded / insufficient" value={data.latestForecast.excluded || 0} compact />
-              </div>
+              <>
+                {data.latestForecast.modelName && (
+                  <p className="mb-3 text-sm font-semibold text-slate-700">
+                    {forecastModelLabel(data.latestForecast.modelName)}
+                    {data.latestForecast.localPreview && ' · Local preview'}
+                  </p>
+                )}
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <Metric label="Forecast month" value={month(data.latestForecast.forecastForMonth)} compact />
+                  <Metric label="Ready" value={data.latestForecast.ready || 0} compact />
+                  <Metric label="Excluded / insufficient" value={data.latestForecast.excluded || 0} compact />
+                </div>
+              </>
             )}
           </Panel>
 
@@ -264,7 +285,9 @@ export default function AnalyticsPage() {
             </ChartCard>
           </div>
 
-          <UnitWaterAnalytics token={token} refreshKey={unitAnalyticsVersion} />
+          {data?.factorMonitoring && <ForecastMonitoring monitoring={data.factorMonitoring} token={token} onEvaluated={refreshFactorResults} />}
+          <UnitWaterAnalytics token={token} refreshKey={unitAnalyticsVersion}
+            previewSource={data?.latestForecast?.historicalPreview ? data.latestForecast : undefined} />
 
           <div ref={prescriptiveRecommendationsRef} className="scroll-mt-20">
           <Panel title="Prescriptive Recommendations" description="A prioritized action queue for the latest billing batch forwarded to Admin.">
@@ -316,27 +339,20 @@ export default function AnalyticsPage() {
           </Panel>
           </div>
 
-          <Panel title="Predicted versus actual" description="WAPE avoids division problems for units with zero consumption.">
+          <Panel
+            title="Historical forecasts versus actual readings"
+            description={data?.evaluationMonth
+              ? `Saved forecasts for ${month(data.evaluationMonth)} compared with actual readings.`
+              : 'Forecasts appear here when matching actual readings are available.'}
+          >
+            {data?.latestForecast?.modelName && data.latestForecast.forecastForMonth &&
+              data.latestForecast.forecastForMonth !== data.evaluationMonth && (
+              <p className="mb-3 text-sm text-slate-600">
+                {data.latestForecast.historicalPreview ? 'The imported history forecast for' : 'The current forecast for'} {month(data.latestForecast.forecastForMonth)} uses {forecastModelLabel(data.latestForecast.modelName)}.
+              </p>
+            )}
             {data?.diagnostics.length ? (
-              <div className="max-h-[31rem] overflow-auto overscroll-contain rounded-xl border border-slate-200" aria-label="Predicted versus actual results">
-                <table className="w-full min-w-[640px] text-left text-sm">
-                  <thead className="sticky top-0 z-10 bg-slate-50 text-xs capitalize text-slate-400"><tr><th className="p-3">Unit</th><th>Forecast month</th><th>Predicted</th><th>Actual</th><th>Absolute error</th><th>Status</th></tr></thead>
-                  <tbody className="divide-y divide-slate-300">
-                    {data.diagnostics.map((row) => (
-                      <tr key={`${row.unitId}-${row.forecastForMonth}`} className={row.status !== 'READY' || row.actualValidationStatus !== 'VALID' ? 'bg-amber-50' : ''}>
-                        <td className="p-3 font-bold">Unit {row.unitNumber}</td>
-                        <td>{String(row.forecastForMonth).slice(0, 10)}</td>
-                        <td>{row.predictedConsumption === null ? '-' : `${Number(row.predictedConsumption).toFixed(3)} m3`}</td>
-                        <td>{row.actualConsumption === null ? '-' : `${Number(row.actualConsumption).toFixed(3)} m3`}</td>
-                        <td>{row.absoluteError === null ? '-' : `${Number(row.absoluteError).toFixed(3)} m3`}</td>
-                        <td>{row.excludedForZeroConsumption
-                          ? <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700">Excluded · All-zero history</span>
-                          : <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${row.status === 'READY' && row.actualValidationStatus === 'VALID' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>{row.status === 'READY' ? row.actualValidationStatus || 'NO ACTUAL' : row.status}</span>}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <ForecastResultsTable rows={data.diagnostics} showDetails={Boolean(data.factorMonitoring)} />
             ) : <EmptyRow message="No forecast has a matching actual month yet. Import five months, then import the holdout month." />}
           </Panel>
 
@@ -370,6 +386,71 @@ export default function AnalyticsPage() {
 
 function Metric({ accent, icon: Icon, label, value, compact = false }) {
   return <div className={`${accent ? `collector-metric collector-metric-${accent}` : ''} rounded-2xl border border-slate-200 bg-white ${compact ? 'p-4 shadow-none' : 'p-5 shadow-sm'}`}><div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-xs font-bold capitalize tracking-wide text-slate-400">{label}</p><p className={`${compact ? 'mt-2 text-xl' : 'mt-3 text-2xl'} font-black text-[var(--ink)]`}>{value}</p></div>{Icon && <span className="grid size-10 shrink-0 place-items-center rounded-xl"><Icon size={19} /></span>}</div></div>
+}
+
+function ForecastResultsTable({ rows, showDetails }) {
+  const numericCell = 'whitespace-nowrap px-3 py-3 text-right tabular-nums'
+  const badge = 'inline-block rounded-full px-2.5 py-1 text-xs font-bold'
+  const volume = (value) => value == null ? '—' : `${Number(value).toFixed(3)} m³`
+  const columnWidths = showDetails ? [7, 11, 11, 9, 10, 12, 13, 10, 17] : [12, 18, 22, 14, 15, 19]
+
+  return (
+    <div className="max-h-[31rem] overflow-auto overscroll-contain rounded-xl border border-slate-200 focus-visible:outline-2 focus-visible:outline-emerald-600" role="region" aria-label="Predicted versus actual results" tabIndex={0}>
+      <table className={`w-full table-fixed text-left text-sm ${showDetails ? 'min-w-[72rem]' : 'min-w-[46rem]'}`}>
+        <colgroup>
+          {columnWidths.map((width, index) => <col key={index} style={{ width: width + '%' }} />)}
+        </colgroup>
+        <thead className="sticky top-0 z-10 bg-slate-50 text-xs text-slate-600">
+          <tr>
+            <th scope="col" className="px-3 py-3">Unit</th>
+            <th scope="col" className="px-3 py-3">Forecast month</th>
+            <th scope="col" className="px-3 py-3 text-right">Predicted</th>
+            <th scope="col" className="px-3 py-3 text-right">Actual</th>
+            <th scope="col" className="px-3 py-3 text-right">Absolute error</th>
+            <th scope="col" className="px-3 py-3">Status</th>
+            {showDetails && ['Method used', 'Months of history', 'Feature-set version'].map(label =>
+              <th key={label} scope="col" className="px-3 py-3">{label}</th>)}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-200">
+          {rows.map((row) => {
+            const ready = row.status === 'READY'
+            const valid = ready && row.actualValidationStatus === 'VALID'
+            const status = ready ? row.actualValidationStatus || 'NO ACTUAL' : row.status
+            let predictionNote = row.reason
+            if (ready) predictionNote = showDetails || row.modelName === 'RIDGE_REGRESSION' ? null : forecastModelLabel(row.modelName)
+            return (
+              <tr key={`${row.unitId}-${row.forecastForMonth}`} className={valid ? 'hover:bg-slate-50' : 'bg-amber-50/60'}>
+                <th scope="row" className="whitespace-nowrap px-3 py-3 font-bold">Unit {row.unitNumber}</th>
+                <td className="whitespace-nowrap px-3 py-3">
+                  {row.forecastForMonth ? <time dateTime={String(row.forecastForMonth).slice(0, 7)}>{month(row.forecastForMonth)}</time> : '—'}
+                </td>
+                <td className="px-3 py-3 text-right">
+                  <span className="whitespace-nowrap tabular-nums">{row.predictedConsumption == null ? 'No forecast' : volume(row.predictedConsumption)}</span>
+                  {predictionNote && <span className="mt-0.5 block text-xs leading-snug text-slate-600">{predictionNote}</span>}
+                </td>
+                <td className={numericCell}>{volume(row.actualConsumption)}</td>
+                <td className={numericCell}>{volume(row.absoluteError)}</td>
+                <td className="px-3 py-3">
+                  {row.excludedForZeroConsumption
+                    ? <span className={`${badge} bg-slate-100 text-slate-700`}>Excluded · All-zero history</span>
+                    : <span className={`${badge} ${valid ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>{status?.replaceAll('_', ' ')}</span>}
+                </td>
+                {showDetails && <>
+                  <td className="px-3 py-3">{forecastModelLabel(row.modelName, row.status)}</td>
+                  <td className="px-3 py-3 tabular-nums">{row.sampleCount ?? '—'}</td>
+                  <td className="px-3 py-3 [overflow-wrap:anywhere]">
+                    {row.details?.version ?? '—'}
+                    <ForecastExplanation details={row.details} unitNumber={row.unitNumber} />
+                  </td>
+                </>}
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
 }
 
 function MonthlyComparisonTable({ rows }) {

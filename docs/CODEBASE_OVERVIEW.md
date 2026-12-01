@@ -130,11 +130,11 @@ Approval applies to the selected SOA. It does not sweep unrelated old bills or e
 
 ## 7. Water analytics
 
-Read [predictiveAnalytics.js](../backend/services/analytics.js) for calculations and [analyticsPeriods.js](../backend/services/analytics.js) for training-data visibility.
+Read [analytics.js](../backend/services/analytics.js) for calculations and training-data visibility.
 
 - Eligibility requires at least five consecutive valid months; the training window uses up to 12.
 - A flagged newest reading or gap interrupts the valid segment. A real zero reading remains valid and visible on charts.
-- The active policy is `regression_first`: use Linear Regression normally. A qualifying spike or unexpected zero in the latest three readings temporarily activates Stable Recent Months; each event needs five preceding valid months. The stable formula averages last month, the recent three-month average and the recent five-month median. Return to regression when the event expires, without replacing readings. Staff see the model-selection reason; unavailable results display as "No forecast".
+- Ridge Regression uses available readings through the source month. The default model uses the latest month's usage and the three-month mean. Usage review still highlights spikes, unexpected zeros, and drops. Unavailable results display as "No forecast".
 - Forecasts estimate next-month consumption and water charge. They do not create actual bill charges.
 - Accuracy uses valid forecast/actual pairs and includes MAE, RMSE and WAPE. `accuracy` is derived from WAPE, not a confidence probability.
 - Prescriptive rules turn history, forecasts, occupancy and balances into review tasks, high/rising-use alerts, monitoring insights and payment reminders.

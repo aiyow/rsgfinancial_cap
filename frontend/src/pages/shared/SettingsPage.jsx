@@ -2,10 +2,11 @@ import { useState } from 'react'
 import { Settings2 } from 'lucide-react'
 import DashboardLayout, { Panel } from '../../components/DashboardLayout'
 import StaffAccountSettings from '../../components/StaffAccountSettings'
+import ForecastDataSettings from '../../components/ForecastDataSettings'
 import useAuth from '../../hooks/useAuth'
 
 export default function SettingsPage() {
-  const { user } = useAuth()
+  const { user, token } = useAuth()
   const isStaff = ['SUPER_ADMIN', 'ADMIN', 'COLLECTOR'].includes(user.role)
   const [compactSidebar, setCompactSidebar] = useState(() => localStorage.getItem('rsg_sidebar_collapsed') === 'true')
 
@@ -26,6 +27,7 @@ export default function SettingsPage() {
           <p className="mt-1 text-sm leading-6 text-[var(--muted)]">{isStaff ? 'Manage your personal information, account security, and workspace.' : 'Make your workspace work for you.'}</p>
         </div>
         {isStaff ? <StaffAccountSettings>{workspaceSettings}</StaffAccountSettings> : workspaceSettings}
+        {['SUPER_ADMIN', 'ADMIN'].includes(user.role) && <ForecastDataSettings token={token} />}
       </div>
     </DashboardLayout>
   )

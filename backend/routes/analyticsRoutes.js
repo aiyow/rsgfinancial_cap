@@ -9,8 +9,12 @@ import {
   summarizeEvaluationHistory,
   validEvaluationPair,
   refreshAnalyticsForecasts,
+  forecastOccupancyBaseline,
+  reevaluateLatestForecast,
   loadAdminWaterGuidance,
 } from "../services/analytics.js";
+import { getRidgeRelease, RIDGE_MODEL_NAME } from "../services/ridgeForecast.js";
+import { readForecastDetails, readForecastMonitoring } from '../services/forecastMonitoring.js';
 
 const router = express.Router();
 
@@ -45,6 +49,18 @@ router.post("/refresh-forecasts", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"
     if (!result.periodCount) return res.status(400).json({ message: "There are no visible historical imports or forwarded/closed billing periods to refresh." });
     return res.json({ message: "Forecasts and recommendations were refreshed. Historical results are retrospective evaluations.", ...result });
   } catch (error) { return next(error); }
+});
+
+router.post('/factor-comparison/evaluate', allowRoles('SUPER_ADMIN', 'ADMIN'), async (req, res, next) => {
+  try {
+    const result = await reevaluateLatestForecast(pool, req.user.id);
+    if (!result) return res.status(400).json({ message: 'There is no eligible source month to evaluate.' });
+    return res.json({ report: result.report, message: result.preserved
+      ? 'Evaluation complete. The saved forecast is retained.'
+      : 'Evaluation complete. The latest forecast was generated.' });
+  } catch (error) {
+    return next(error);
+  }
 });
 
 router.get("/resident", allowRoles("RESIDENT"), async (req, res, next) => {
@@ -124,7 +140,7 @@ router.get("/overview", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), async (
     let allDiagnostics = [];
     if (evaluationMonth) {
       const result = await pool.query(
-        `SELECT f.unit_id AS "unitId", u.unit_number AS "unitNumber", f.forecast_for_month AS "forecastForMonth",
+        `SELECT f.id AS "forecastId", f.unit_id AS "unitId", u.unit_number AS "unitNumber", f.forecast_for_month AS "forecastForMonth",
           f.predicted_consumption AS "predictedConsumption",
           actual.current_reading - actual.previous_reading AS "actualConsumption",
           f.model_name AS "modelName", f.forecast_status AS status, f.status_reason AS reason,
@@ -152,10 +168,21 @@ router.get("/overview", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), async (
     const evaluationHistory = summarizeEvaluationHistory(allDiagnostics, evaluationReadings.rows);
     const latestEvaluation = evaluationHistory.find((row) => row.forecastForMonth === evaluationMonth);
     const zeroConsumptionExcludedIds = new Set(latestEvaluation?.zeroConsumptionExcludedUnits.map((unit) => String(unit.unitId)));
-    const diagnostics = allDiagnostics.filter((row) => String(row.forecastForMonth).slice(0, 10) === evaluationMonth)
+    let diagnostics = allDiagnostics.filter((row) => String(row.forecastForMonth).slice(0, 10) === evaluationMonth)
       .map((row) => ({ ...row, excludedForZeroConsumption: zeroConsumptionExcludedIds.has(String(row.unitId)) }));
+    const adminView = ['SUPER_ADMIN', 'ADMIN'].includes(req.user.role);
+    const firstReading = evaluationReadings.rows.reduce((first, row) =>
+      !first || row.periodStart < first ? row.periodStart : first, null);
+    const monitoring = adminView ? await readForecastMonitoring(pool, forecastOccupancyBaseline(firstReading)) : null;
+    if (monitoring) {
+      const details = await readForecastDetails(pool, diagnostics.map(row => row.forecastId).filter(Boolean));
+      diagnostics = diagnostics.map(row => ({ ...row, details: details.get(String(row.forecastId)) ?? null }));
+    }
+    const ridgePreview = getRidgeRelease()?.localPreview === true;
     const latestForecastResult = await pool.query(
       `SELECT f.forecast_for_month AS "forecastForMonth",
+        source.id AS "basedOnPeriodId", source.period_start AS "basedOnPeriodStart", source.period_type AS "sourceType",
+        CASE WHEN COUNT(DISTINCT f.model_name) = 1 THEN MIN(f.model_name) END AS "modelName",
         COUNT(*)::int AS total,
         COUNT(*) FILTER (WHERE f.forecast_status = 'READY')::int AS ready,
         COUNT(*) FILTER (WHERE f.forecast_status <> 'READY')::int AS excluded
@@ -166,11 +193,17 @@ router.get("/overview", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), async (
          FROM billing_forecasts f2
          JOIN billing_periods source2 ON source2.id = f2.based_on_period_id
          WHERE ${analyticsPeriodCondition('source2')}
-         ORDER BY source2.period_start DESC, f2.generated_at DESC LIMIT 1
+         ORDER BY CASE WHEN $1::boolean AND source2.period_type = 'HISTORICAL_ANALYTICS'
+           AND f2.model_name = $2 THEN 0 ELSE 1 END,
+           source2.period_start DESC, f2.generated_at DESC LIMIT 1
        )
        AND ${analyticsPeriodCondition('source')}
-       GROUP BY f.forecast_for_month`,
+       GROUP BY f.forecast_for_month, source.id, source.period_start, source.period_type`,
+      [ridgePreview, RIDGE_MODEL_NAME],
     );
+    const latestForecast = latestForecastResult.rows[0] || { total: 0, ready: 0, excluded: 0, forecastForMonth: null };
+    const localPreview = latestForecast.modelName === RIDGE_MODEL_NAME && ridgePreview;
+    const historicalPreview = localPreview && latestForecast.sourceType === 'HISTORICAL_ANALYTICS';
     const flaggedResult = await pool.query(
       `SELECT m.id, m.unit_id AS "unitId", u.unit_number AS "unitNumber", p.period_start AS "periodStart",
         m.previous_reading AS "previousReading", m.current_reading AS "currentReading",
@@ -189,8 +222,10 @@ router.get("/overview", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), async (
        JOIN billing_periods p ON p.id = m.billing_period_id
        WHERE ${analyticsPeriodCondition('p')}
          AND m.validation_status = 'VALID'
+         AND ($1::date IS NULL OR p.period_start <= $1::date)
        GROUP BY DATE_TRUNC('month', p.period_start)
        ORDER BY month`,
+      [historicalPreview ? latestForecast.basedOnPeriodStart : null],
     );
     const forecastChartResult = await pool.query(
       `SELECT DATE_TRUNC('month', f.forecast_for_month)::date AS month,
@@ -200,8 +235,10 @@ router.get("/overview", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), async (
        JOIN billing_periods source ON source.id = f.based_on_period_id
        WHERE ${analyticsPeriodCondition('source')}
          AND f.forecast_status = 'READY'
+         AND ($1::bigint IS NULL OR source.id = $1::bigint)
        GROUP BY DATE_TRUNC('month', f.forecast_for_month)
        ORDER BY month`,
+      [historicalPreview ? latestForecast.basedOnPeriodId : null],
     );
     const chartRows = new Map();
     for (const row of actualChartResult.rows) {
@@ -234,9 +271,14 @@ router.get("/overview", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), async (
       metrics: latestEvaluation?.metrics || { ...calculateAccuracy([]), excludedCount: 0 },
       evaluationHistory,
       evaluationType: "RETROSPECTIVE",
-      latestForecast: latestForecastResult.rows[0] || { total: 0, ready: 0, excluded: 0, forecastForMonth: null },
+      latestForecast: {
+        ...latestForecast,
+        localPreview,
+        historicalPreview,
+      },
       chartSeries: [...chartRows.values()].sort((a, b) => a.month.localeCompare(b.month)),
       diagnostics,
+      ...(monitoring ? { factorMonitoring: monitoring } : {}),
       flaggedReadings: flaggedResult.rows,
       ...(['SUPER_ADMIN', 'ADMIN'].includes(req.user.role) ? { adminWaterGuidance: await loadAdminWaterGuidance(pool, evaluationReadings.rows) } : {}),
     });
@@ -251,7 +293,12 @@ router.get("/units/:id", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), requir
       pool.query(`${historySelect} WHERE m.unit_id = $1 AND ${analyticsPeriodCondition('p')} ORDER BY p.period_start`, [req.resourceId]),
       pool.query(`${forecastSelect} WHERE f.unit_id = $1 AND ${analyticsPeriodCondition('p')} ORDER BY f.forecast_for_month`, [req.resourceId]),
     ]);
-    return res.json({ unit: unitResult.rows[0], history: historyResult.rows, forecasts: forecastsResult.rows });
+    let forecasts = forecastsResult.rows;
+    if (['SUPER_ADMIN', 'ADMIN'].includes(req.user.role)) {
+      const details = await readForecastDetails(pool, forecasts.map(row => row.id).filter(Boolean));
+      forecasts = forecasts.map(row => ({ ...row, details: details.get(String(row.id)) ?? null }));
+    }
+    return res.json({ unit: unitResult.rows[0], history: historyResult.rows, forecasts });
   } catch (error) { return next(error); }
 });
 

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  benchmarkDataset,
   summarizeEvaluationHistory,
   evaluationBaselines,
   validEvaluationPair,
@@ -32,30 +31,6 @@ test('baseline construction cannot read the evaluated month', () => {
   const changed = history.map((row, i) => i >= 7 ? { ...row, consumption: 9999 } : row);
   assert.deepEqual(evaluationBaselines(changed, '2026-07-01'), { lastMonth: 10, recentAverage: 10 });
   assert.equal(validEvaluationPair({ status: 'READY', actualValidationStatus: 'VALID', predictedConsumption: ' ', actualConsumption: 1 }), false);
-});
-
-test('benchmark gate does not promote equal policies or invent an evaluated future month', () => {
-  const dataset = { readings: history, units: [{ unitId: 1, unitNumber: '101' }],
-    periods: history.map((row, i) => ({ id: i + 1, periodStart: row.periodStart })) };
-  const report = benchmarkDataset(dataset);
-  assert.equal(report.aggregate.current.evaluatedCount, 4);
-  assert.equal(report.aggregate.revised.evaluatedCount, 4);
-  assert.equal(report.aggregate.current.mae, 0);
-  assert.equal(report.acceptance.passed, false);
-  assert.equal(report.latest.forecastForMonth, '2026-09-01');
-  assert.ok(report.pairs.every((row) => row.sourceMonth < row.forecastForMonth));
-});
-
-test('benchmark includes live billing periods starting on the fifth instead of skipping September', () => {
-  const liveHistory = history.map((row, index) => index === 8 ? { ...row, periodStart: '2026-09-05' } : row);
-  const dataset = { readings: liveHistory, units: [{ unitId: 1, unitNumber: '101' }],
-    periods: liveHistory.map((row, i) => ({ id: i + 1, periodStart: row.periodStart })) };
-  const report = benchmarkDataset(dataset);
-  assert.equal(report.aggregate.revised.evaluatedCount, 4);
-  assert.equal(report.latest.forecastForMonth, '2026-09-01');
-  const september = report.pairs.find((row) => row.forecastForMonth === '2026-09-01');
-  assert.equal(september.sourceMonth, '2026-08-01');
-  assert.equal(september.actualConsumption, 10);
 });
 
 test('error breakdown retains zero actuals and excludes invalid pairs', () => {

@@ -2,5 +2,6 @@
 export function forecastModelLabel(modelName, status) {
   if (status && status !== 'READY') return 'No forecast'
   if (modelName === 'STABLE_RECENT_ENSEMBLE') return 'Stable Recent Months'
-  return String(modelName || 'LINEAR_REGRESSION').replaceAll('_', ' ')
+  if (modelName === 'RIDGE_REGRESSION') return 'Ridge Regression'
+  return modelName ? String(modelName).replaceAll('_', ' ') : 'Unknown model'
 }

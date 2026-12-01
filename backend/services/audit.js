@@ -368,7 +368,9 @@ export async function saveDeliveryOutcomes(database, outcomes, { reminder = fals
 export const auditCoverage = {
   accountRoutes: { recorded: ['PATCH /profile', 'POST /email-change/verify'], excluded: ['POST /email-change'] },
   analyticsImportRoutes: { recorded: ['POST /', 'DELETE /:periodMonth', 'DELETE /'], excluded: ['POST /preview'] },
-  analyticsRoutes: { recorded: ['POST /refresh-forecasts'] },
+  analyticsRoutes: { recorded: ['POST /refresh-forecasts', 'POST /factor-comparison/evaluate'] },
+  forecastSettingsRoutes: { recorded: ['POST /weather/refresh', 'POST /calendar'] },
+  occupancyHistoryRoutes: { recorded: ['POST /:id', 'POST /:id/void', 'POST /:id/confirm', 'POST /bulk'], excluded: ['POST /bulk/preview'] },
   authRoutes: { recorded: ['POST /register', 'POST /reset-password', 'POST /change-password', 'GET /verify-email'], excluded: ['POST /forgot-password', 'POST /verify-password-reset-otp', 'POST /resend-verification'] },
   loginRoutes: { excluded: ['POST /login', 'POST /login/verify', 'POST /login/resend'] },
   registrationRoutes: { excluded: ['POST /register/send-otp', 'POST /register/verify-otp'] },

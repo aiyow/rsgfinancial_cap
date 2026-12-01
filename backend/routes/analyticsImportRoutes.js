@@ -6,11 +6,13 @@ import multer from "multer";
 import { z } from "zod";
 import pool from "../config/db.js";
 import { allowRoles, requireAuth } from "../middleware/authMiddleware.js";
+import { queueForecastWeather } from '../services/forecastMaintenance.js';
 import { validateBody } from "../middleware/validate.js";
 import {
   regenerateForecastsFromPeriod,
   regeneratePrescriptiveRecommendations,
 } from "../services/analytics.js";
+import { forecastRebuildCutover } from '../services/ridgeForecast.js';
 
 import {
   normalizeSpreadsheetNamespaces,
@@ -217,8 +219,9 @@ async function deleteForecastsFrom(client, periodStart) {
     `DELETE FROM billing_forecasts
      WHERE based_on_period_id IN (
        SELECT id FROM billing_periods WHERE period_start >= $1
+         AND ($2::date IS NULL OR period_start >= $2::date)
      )`,
-    [periodStart],
+    [periodStart, forecastRebuildCutover()],
   );
 }
 
@@ -253,7 +256,7 @@ async function verifyLiveBillingReadings(client, billingPeriodId, readings) {
 }
 
 router.use(requireAuth);
-router.use(allowRoles("COLLECTOR"));
+router.use(allowRoles("SUPER_ADMIN"));
 
 router.get("/", async (req, res, next) => {
   try {
@@ -388,6 +391,7 @@ router.post("/", upload.single("file"), async (req, res, next) => {
       await regeneratePrescriptiveRecommendations(client);
       await writeAuditLog({ client, actorUserId: req.user.id, entityName: "BILLING_PERIOD", entityId: livePeriod.id, action: "REFRESH_FORECASTS", newValues: { periodMonth: body.periodMonth, forecastsRefreshed: true, recommendationsRefreshed: true, verifiedReadingCount: body.readings.length } });
       await client.query("COMMIT");
+      queueForecastWeather(pool);
       return res.json({
         message: `Verified the saved ${body.periodMonth} billing readings and refreshed predictions.`,
         reusedLiveBilling: true,
@@ -447,6 +451,7 @@ router.post("/", upload.single("file"), async (req, res, next) => {
       newValues: { periodMonth: body.periodMonth, periodStart, periodEnd, waterRate: body.waterRatePerCubicM, readingCount: body.readings.length, originalFilename: req.file?.originalname, forecastsRefreshed: true, recommendationsRefreshed: true },
       context: { affectedRecords: changedAuditRecords(beforeReadings, await auditReadings(client, [periodId])) } });
     await client.query("COMMIT");
+    queueForecastWeather(pool);
     return res.status(201).json({ message: `Imported ${body.readings.length} readings for ${body.periodMonth} and updated predictions.` });
   } catch (error) {
     if (client) await client.query("ROLLBACK").catch(() => {});

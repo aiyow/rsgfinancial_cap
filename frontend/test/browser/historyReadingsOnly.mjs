@@ -13,7 +13,7 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true })
 try {
   for (const width of [1366, 390]) {
     const context = await browser.newContext({ viewport: { width, height: 900 } })
-    const user = { id: 1, role: 'COLLECTOR', fullName: 'History Import Tester', isActive: true, approvalStatus: 'APPROVED' }
+    const user = { id: 1, role: 'SUPER_ADMIN', fullName: 'History Import Tester', isActive: true, approvalStatus: 'APPROVED' }
     await context.addInitScript(user => { localStorage.setItem('condo_user', JSON.stringify(user)); localStorage.setItem('condo_token', 'mock-only') }, user)
     let imported = false, releaseImport, failImport = false
     const rows = [{ rowNumber: 2, unitId: 1, unitNumber: '101', previousReading: 100, currentReading: 110, consumption: 10, waterRate: 23, errors: [], warnings: [] },
@@ -36,7 +36,7 @@ try {
       throw new Error('Unexpected fixture route: ' + path)
     })
     const page = await context.newPage()
-    await page.goto(base + '/collector/history-import')
+    await page.goto(base + '/super-admin/history-import')
     await page.locator('input[type="month"]').fill('2026-09')
     await page.locator('input[type="file"]').setInputFiles({ name: 'september.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer })
     await page.getByRole('button', { name: 'Preview', exact: true }).click()

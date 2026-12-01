@@ -7,6 +7,24 @@ const reading = (periodStart, consumption, waterCharge, extra = {}) => ({ period
 const forecast = (forecastForMonth, extra = {}) => ({ forecastForMonth, status: 'READY',
   predictedConsumption: '5', estimatedWaterCharge: '115', ...extra })
 
+test('the unit preview uses the selected import even when a later live batch exists', () => {
+  const history = [
+    reading('2026-01-01', 5, 115, { billingPeriodId: '11' }),
+    reading('2026-09-05', 9, 207, { billingPeriodId: '21' }),
+  ]
+  const forecasts = [
+    forecast('2026-02-01', { basedOnPeriodId: '11', modelName: 'RIDGE_REGRESSION' }),
+    forecast('2026-10-01', { basedOnPeriodId: '21', status: 'INSUFFICIENT_DATA' }),
+  ]
+  const result = buildUnitWaterAnalytics(history, forecasts, 'ALL', {
+    basedOnPeriodId: 11, basedOnPeriodStart: '2026-01-01',
+  })
+  assert.equal(result.latestReading.month, '2026-01')
+  assert.equal(result.forecast.modelName, 'RIDGE_REGRESSION')
+  assert.equal(result.rows.at(-1).month, '2026-02')
+  assert.equal(result.rows.at(-1).estimatedMeterReading, 110)
+})
+
 test('unit charts show monthly consumption rather than cumulative readings and preserve real zeros', () => {
   const result = buildUnitWaterAnalytics([reading('2026-09-01', '5', '115'), reading('2026-10-01', '0', '0')], [forecast('2026-11-01')])
   assert.deepEqual(result.rows.map(row => [row.actualConsumption, row.actualWaterBill]), [[5, 115], [0, 0], [null, null]])

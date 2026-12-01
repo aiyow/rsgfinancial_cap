@@ -34,19 +34,26 @@ const tooManyAttempts = {
 };
 const loopbackAddresses = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const localHostNames = new Set(['localhost', '127.0.0.1', '[::1]']);
+const localStaffRoles = new Set(['COLLECTOR', 'ADMIN', 'SUPER_ADMIN']);
 
-function isLocalSuperAdminTest(req, user) {
-  const testEmail = normalizeEmailIdentity(process.env.SUPER_ADMIN_EMAIL);
-  return process.env.SUPER_ADMIN_LOCAL_PASSWORD_ONLY === 'true'
-    && process.env.NODE_ENV !== 'production'
-    && user.role === 'SUPER_ADMIN'
-    && Boolean(testEmail)
-    && normalizeEmailIdentity(user.email) === testEmail
+function isLocalTestRequest(req) {
+  return process.env.NODE_ENV !== 'production'
     && loopbackAddresses.has(req.socket.remoteAddress)
     && loopbackAddresses.has(req.ip)
     && localHostNames.has(req.hostname)
     && !req.get('x-forwarded-for')
     && !req.get('forwarded');
+}
+
+function allowsLocalPasswordOnly(req, user) {
+  if (!isLocalTestRequest(req)) return false;
+  if (process.env.STAFF_LOCAL_PASSWORD_ONLY === 'true' && localStaffRoles.has(user.role)) return true;
+
+  const testEmail = normalizeEmailIdentity(process.env.SUPER_ADMIN_EMAIL);
+  return process.env.SUPER_ADMIN_LOCAL_PASSWORD_ONLY === 'true'
+    && user.role === 'SUPER_ADMIN'
+    && Boolean(testEmail)
+    && normalizeEmailIdentity(user.email) === testEmail;
 }
 
 function accountStatus(user) {
@@ -126,7 +133,7 @@ router.post('/login', ...signInRoute(loginSchema, async req => {
     if (unavailable) return [403, unavailable];
 
     const recoveryEmail = normalizeEmailIdentity(process.env.LOGIN_OTP_RECOVERY_ADMIN_EMAIL);
-    if (isLocalSuperAdminTest(req, user)
+    if (allowsLocalPasswordOnly(req, user)
       || (recoveryEmail && user.role === 'ADMIN' && normalizeEmailIdentity(user.email) === recoveryEmail)) {
       return [200, loginSession(user)];
     }

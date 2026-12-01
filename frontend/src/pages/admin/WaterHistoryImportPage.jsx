@@ -24,7 +24,7 @@ function Field({ label, children }) {
   return <label className="block text-xs font-bold text-slate-600">{label}{children}</label>
 }
 
-export default function CollectorHistoryImportPage() {
+export default function WaterHistoryImportPage() {
   const { token } = useAuth()
   const [periodMonth, setPeriodMonth] = useState('')
   const [file, setFile] = useState(null)
@@ -145,10 +145,10 @@ export default function CollectorHistoryImportPage() {
   }
 
   return (
-    <DashboardLayout title="Analytics history import" description="Import past monthly meter readings for predictive water analytics.">
+    <DashboardLayout title="Upload Water History" description="Import past monthly meter readings for water forecasts.">
       <NoticeToast key={notice.error || notice.message || 'empty'} error={notice.error} message={notice.message} />
 
-      <Panel accent="blue" title="Upload monthly history" description="Select the billing month, upload the cleaned Excel workbook, preview the readings, then confirm the import.">
+      <Panel accent="blue" title="Upload monthly history" description="Select the month the reading cycle ends, then preview the Excel workbook before you confirm the import.">
         <form onSubmit={previewFile} className="grid gap-3 rounded-xl bg-slate-50 p-4 md:grid-cols-[220px_1fr_auto]">
           <Field label="Billing month">
             <input required disabled={busy} type="month" value={periodMonth} onChange={(event) => { setPeriodMonth(event.target.value); setPreview(null) }} className={inputClass} />
@@ -216,7 +216,7 @@ export default function CollectorHistoryImportPage() {
             <RotateCcw size={16} /> Clear all imports
           </button>
         </div>
-        <p className="mb-3 text-xs leading-5 text-slate-600">Forwarded billing months are included in Water Analytics automatically. They do not need to be uploaded again and are listed under Billing Batches.</p>
+        <p className="mb-3 text-xs leading-5 text-slate-600">Forwarded billing months appear in Water Analytics automatically.</p>
         <p className="mb-3 text-xs leading-5 text-slate-500">Download the original workbook when available, or an Excel copy of the saved readings for older imports.</p>
         {sortedImports.length ? (
           <div className="overflow-auto rounded-xl border border-slate-200">

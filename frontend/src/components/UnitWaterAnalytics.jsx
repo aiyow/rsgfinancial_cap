@@ -5,6 +5,8 @@ import { EmptyRow } from './DashboardLayout'
 import { apiRequest } from '../services/api'
 import { buildUnitWaterAnalytics } from '../utils/unitWaterAnalytics'
 import { connectForecastLine, paddedDomain } from '../utils/forecastChart'
+import { forecastModelLabel } from '../utils/forecastModelLabel'
+import { ForecastExplanation } from './ForecastMonitoring'
 import { currency } from '../utils/chargePayments'
 
 const selectClass = 'min-h-10 w-full min-w-0 rounded-lg border border-[var(--border)] bg-white px-3 py-2 text-sm text-[var(--ink)] outline-none focus:border-[var(--primary)] focus:ring-2 focus:ring-emerald-100'
@@ -13,7 +15,7 @@ const consumption = value => value === null || value === undefined ? 'Unavailabl
 const amount = value => value === null || value === undefined ? 'Unavailable' : currency(value)
 const waterMetrics = [['bill', 'Water bill'], ['consumption', 'Consumption'], ['meter', 'Meter reading']]
 
-export default function UnitWaterAnalytics({ token, refreshKey = 0 }) {
+export default function UnitWaterAnalytics({ token, refreshKey = 0, previewSource }) {
   const [units, setUnits] = useState([])
   const [selectedUnitId, setSelectedUnitId] = useState('')
   const [range, setRange] = useState('6')
@@ -52,7 +54,7 @@ export default function UnitWaterAnalytics({ token, refreshKey = 0 }) {
       {loading ? <p role="status" className="text-sm text-[var(--muted)]">Loading units...</p>
         : error ? <div role="alert"><p className="text-sm text-red-700">{error}</p><button type="button" onClick={retry} className={retryClass}>Retry loading units</button></div>
         : !units.length ? <EmptyRow message="No units are available yet. Add a unit in Unit Management to get started." />
-        : selectedUnit && <UnitWaterHistory key={`${selectedUnitId}:${refreshKey}`} unit={selectedUnit} token={token} range={range} metric={metric} onMetricChange={setMetric} />}
+        : selectedUnit && <UnitWaterHistory key={`${selectedUnitId}:${refreshKey}`} unit={selectedUnit} token={token} range={range} metric={metric} onMetricChange={setMetric} previewSource={previewSource} />}
     </div>
   </section>
 }
@@ -165,7 +167,7 @@ function UnitPicker({ units, selectedUnit, onChange }) {
   </div>
 }
 
-function UnitWaterHistory({ unit, token, range, metric, onMetricChange }) {
+function UnitWaterHistory({ unit, token, range, metric, onMetricChange, previewSource }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -179,7 +181,8 @@ function UnitWaterHistory({ unit, token, range, metric, onMetricChange }) {
 
   if (error) return <div role="alert" className="rounded-xl border border-red-100 bg-red-50 p-4"><p className="text-sm text-red-700">Could not load Unit {unit.unitNumber}: {error}</p><button type="button" onClick={() => { setError(''); setAttempt(current => current + 1) }} className={retryClass}>Retry unit analytics</button></div>
   if (!data) return <p role="status" className="text-sm text-[var(--muted)]">Loading water history for Unit {unit.unitNumber}...</p>
-  const { rows, latestReading, latestMeterReading, forecast, latestForecast, flaggedCount } = buildUnitWaterAnalytics(data.history, data.forecasts, range)
+  const { rows, latestReading, latestMeterReading, forecast, latestForecast, flaggedCount } =
+    buildUnitWaterAnalytics(data.history, data.forecasts, range, previewSource)
 
   const bill = metric === 'bill'
   const meter = metric === 'meter'
@@ -212,7 +215,9 @@ function UnitWaterHistory({ unit, token, range, metric, onMetricChange }) {
     </div>
     <div className="mt-2 space-y-1 text-[11px] leading-5 text-[var(--muted)]">
       <p>{meter ? 'Recorded monthly meter readings and the predicted next reading in m³.' : 'Consumption in m³ · Bills in PHP · Estimates are not finalized bills.'}</p>
-      {(!forecast || (meter && forecast.meterReading === null)) && <p className="text-amber-800">{latestForecast?.status !== 'READY' && latestForecast?.reason ? latestForecast.reason : 'No next-month estimate is available yet.'}</p>}
+      {forecast && latestForecast?.status === 'READY' && latestForecast.modelName && <p>{forecastModelLabel(latestForecast.modelName)}</p>}
+      {forecast && latestForecast?.details && <ForecastExplanation details={latestForecast.details} unitNumber={data?.unit?.unitNumber} />}
+      {(!forecast || (meter && forecast.meterReading === null)) && <p className="text-amber-800">{latestForecast?.status !== 'READY' && latestForecast?.reason ? `No forecast. ${latestForecast.reason}` : 'No next-month estimate is available yet.'}</p>}
       {flaggedCount > 0 && <p className="text-amber-800">{flaggedCount} flagged reading{flaggedCount === 1 ? '' : 's'} excluded. Missing readings appear as gaps.</p>}
     </div>
   </section>

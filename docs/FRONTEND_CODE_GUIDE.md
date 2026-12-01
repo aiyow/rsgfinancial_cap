@@ -151,7 +151,7 @@ The final three pages allow all authenticated roles.
 | [CollectorBillsPage.jsx](../frontend/src/pages/collector/CollectorBillsPage.jsx), `/collector/bills` | Batch list/filter and reopen/forward/delete actions. | Periods and bills. |
 | [CollectorBillBatchPage.jsx](../frontend/src/pages/collector/CollectorBillBatchPage.jsx), `/collector/bills/batches/:periodId` | Bill list inside one batch. | `/api/bills?billingPeriodId=...`. |
 | [CollectorBillPage.jsx](../frontend/src/pages/collector/CollectorBillPage.jsx), `/collector/bills/:id` | View/correct SOA and edit allowed payment references. | `/api/bills/:id`; shared invoice editor. |
-| [CollectorHistoryImportPage.jsx](../frontend/src/pages/collector/CollectorHistoryImportPage.jsx), `/collector/history-import` | Workbook preview/import, saved workbook download and month deletion. Reads UNIT, PREVIOUS, CURRENT or PRESENT, and optional WRATE or WATER RATE. Shows the uploaded rate in ₱/m³. | `/api/analytics/imports`; `/:periodMonth/workbook`. |
+| [WaterHistoryImportPage.jsx](../frontend/src/pages/admin/WaterHistoryImportPage.jsx), `/super-admin/history-import` | Workbook preview/import, saved workbook download and month deletion. Reads UNIT, PREVIOUS, CURRENT or PRESENT, and optional WRATE or WATER RATE. Shows the uploaded rate in ₱/m³. | `/api/analytics/imports`; `/:periodMonth/workbook`. |
 | [CollectorPaymentsPage.jsx](../frontend/src/pages/collector/CollectorPaymentsPage.jsx), `/collector/payments` | Approved-payment list/details and category invoice entry. | `/api/payments?status=APPROVED`. |
 | [CollectorSoaTemplatePage.jsx](../frontend/src/pages/collector/CollectorSoaTemplatePage.jsx), `/admin/soa-template` | Template text/color/layout and logo/QR assets. Despite its name, current routing and writes are Admin-only. | `/api/soa-template`; `/assets/:type`. |
 
@@ -244,7 +244,7 @@ For a full SOA balance of PHP 1,667.74 containing water PHP 58.90, paying water 
 
 `CollectorBillingPage` creates/selects the period, sends workbook preview, saves reviewed reading rows with `PUT /api/billing-periods/:id/readings`, then requests generation. `CollectorBillsPage` forwards the batch. `AdminSoaBatchPage` publishes selected/all bills with the chosen email option. The backend owns quantities, rates, snapshot creation, access and workflow state. It uses the saved Unit Occupancy name when generating a new SOA.
 
-Historical reading uploads use `CollectorHistoryImportPage` and a separate API. Required headers are `UNIT`, `PREVIOUS`, and `CURRENT` (`PRESENT` is also accepted). Consumption is computed; spreadsheet rate/charge columns are ignored. The server selects a saved financial rate and retains the uploaded workbook. See [HISTORY_IMPORT_FORMAT.md](HISTORY_IMPORT_FORMAT.md).
+Historical reading uploads use `WaterHistoryImportPage` and a separate API. Required headers are `UNIT`, `PREVIOUS`, and `CURRENT` (`PRESENT` is also accepted). Consumption is computed; spreadsheet rate/charge columns are ignored. The server selects a saved financial rate and retains the uploaded workbook. See [HISTORY_IMPORT_FORMAT.md](HISTORY_IMPORT_FORMAT.md).
 
 ### Request SOA by email
 

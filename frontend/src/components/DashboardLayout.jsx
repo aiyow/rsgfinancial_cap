@@ -41,6 +41,8 @@ const navigationByRole = {
     manage: [
       { label: 'User Management', to: '/super-admin/users', icon: Users },
       { label: 'Unit Management', to: '/super-admin/units', icon: Settings2 },
+      { label: 'Occupancy History', to: '/super-admin/occupancy-history', icon: Building2 },
+      { label: 'Upload Water History', to: '/super-admin/history-import', icon: Upload },
     ],
   },
   ADMIN: {
@@ -71,7 +73,6 @@ const navigationByRole = {
     ],
     manage: [
       { label: 'Create Billing', to: '/collector/billing', icon: Calculator },
-      { label: 'Upload Water History', to: '/collector/history-import', icon: Upload },
       { label: 'Billing Errors', to: '/collector/billing-errors', icon: CircleAlert },
       { label: 'Notifications', to: '/notifications', icon: Bell },
     ],

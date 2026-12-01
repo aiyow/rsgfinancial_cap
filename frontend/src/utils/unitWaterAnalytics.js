@@ -19,9 +19,19 @@ function label(key) {
   return new Date(`${key}-01T00:00:00Z`).toLocaleDateString('en-PH', { month: 'short', year: 'numeric', timeZone: 'UTC' })
 }
 
-export function buildUnitWaterAnalytics(history = [], forecasts = [], range = '12') {
+export function buildUnitWaterAnalytics(history = [], forecasts = [], range = '12', previewSource) {
+  const sourceMonth = monthKey(previewSource?.basedOnPeriodStart)
+  const visibleHistory = sourceMonth
+    ? history.filter(row => {
+      const month = monthKey(row.periodStart)
+      return month && month <= sourceMonth
+    })
+    : history
+  const visibleForecasts = sourceMonth
+    ? forecasts.filter(row => String(row.basedOnPeriodId) === String(previewSource.basedOnPeriodId))
+    : forecasts
   const byMonth = new Map()
-  const orderedHistory = [...history].sort((a, b) => String(a.periodStart).localeCompare(String(b.periodStart))
+  const orderedHistory = [...visibleHistory].sort((a, b) => String(a.periodStart).localeCompare(String(b.periodStart))
     || Number(a.billingPeriodId || 0) - Number(b.billingPeriodId || 0))
   for (const reading of orderedHistory) {
     const key = monthKey(reading.periodStart)
@@ -40,7 +50,7 @@ export function buildUnitWaterAnalytics(history = [], forecasts = [], range = '1
   const latestMonth = actualMonths.at(-1)
   const latestReading = [...byMonth.values()].filter(row => row.actualConsumption !== null).at(-1) || null
   const latestMeterReading = [...byMonth.values()].findLast(row => row.actualMeterReading !== null) || null
-  const latestForecast = [...forecasts].filter(row => monthKey(row.forecastForMonth)).sort((a, b) =>
+  const latestForecast = visibleForecasts.filter(row => monthKey(row.forecastForMonth)).sort((a, b) =>
     String(a.forecastForMonth).localeCompare(String(b.forecastForMonth))
       || String(a.generatedAt || '').localeCompare(String(b.generatedAt || ''))).at(-1) || null
   const forecastMonth = monthKey(latestForecast?.forecastForMonth)
@@ -77,5 +87,5 @@ export function buildUnitWaterAnalytics(history = [], forecasts = [], range = '1
     }
   }
   return { rows, latestReading, latestMeterReading, forecast, latestForecast,
-    flaggedCount: history.filter(row => row.validationStatus === 'FLAGGED').length }
+    flaggedCount: visibleHistory.filter(row => row.validationStatus === 'FLAGGED').length }
 }

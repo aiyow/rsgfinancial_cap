@@ -29,6 +29,7 @@ test('HTTP sign-in requires a one-time code or a valid proof from a browser trus
   const original = { query: pool.query, connect: pool.connect, transport: nodemailer.createTransport };
   const environment = {
     JWT_SECRET: 'isolated-sign-in-secret', LOGIN_OTP_RECOVERY_ADMIN_EMAIL: '',
+    STAFF_LOCAL_PASSWORD_ONLY: 'false', SUPER_ADMIN_LOCAL_PASSWORD_ONLY: 'false', NODE_ENV: 'test',
     SMTP_HOST: 'smtp.example.invalid', SMTP_USER: 'fixture', SMTP_PASSWORD: 'fixture', SMTP_FROM: 'fixture@example.invalid',
   };
   const previous = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]));
@@ -50,7 +51,10 @@ test('HTTP sign-in requires a one-time code or a valid proof from a browser trus
       VALUES (1,'Resident','resident@example.invalid',$1,'RESIDENT','APPROVED',TRUE),
              (2,'Admin','admin@example.invalid',$1,'ADMIN','APPROVED',TRUE),
              (3,'Pending','pending@example.invalid',$1,'RESIDENT','PENDING',TRUE),
-             (4,'Inactive','inactive@example.invalid',$1,'COLLECTOR','APPROVED',FALSE)`, [hash]);
+             (4,'Inactive','inactive@example.invalid',$1,'COLLECTOR','APPROVED',FALSE),
+             (5,'Billing Associate','collector@example.invalid',$1,'COLLECTOR','APPROVED',TRUE),
+             (6,'Super Admin','super@example.invalid',$1,'SUPER_ADMIN','APPROVED',TRUE),
+             (7,'Local Test Resident','local-resident@example.invalid',$1,'RESIDENT','APPROVED',TRUE)`, [hash]);
 
     Object.assign(process.env, environment);
     nodemailer.createTransport = () => ({ async sendMail(message) {
@@ -79,10 +83,11 @@ test('HTTP sign-in requires a one-time code or a valid proof from a browser trus
     await new Promise((resolve, reject) => server.once('listening', resolve).once('error', reject));
     const base = `http://127.0.0.1:${server.address().port}/api/auth`;
 
-    async function request(path, body, token) {
+    async function request(path, body, token, extraHeaders = {}) {
       const response = await fetch(base + path, {
         method: body ? 'POST' : 'GET',
-        headers: body ? { 'Content-Type': 'application/json' } : token ? { Authorization: `Bearer ${token}` } : {},
+        headers: { ...(body ? { 'Content-Type': 'application/json' } : {}),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}), ...extraHeaders },
         body: body ? JSON.stringify(body) : undefined,
       });
       return { status: response.status, data: await response.json(), retry: response.headers.get('Retry-After') };
@@ -217,6 +222,32 @@ test('HTTP sign-in requires a one-time code or a valid proof from a browser trus
       assert.equal(result.data.token, undefined);
       assert.equal(result.data.challengeId, undefined);
       assert.deepEqual(await row('SELECT COUNT(*)::int AS count FROM login_challenges'), before);
+      failMail = false;
+    });
+
+    await t.test('local staff password-only mode is limited to eligible staff on direct localhost', async () => {
+      process.env.STAFF_LOCAL_PASSWORD_ONLY = 'true';
+      try {
+        const sent = messages.length;
+        assert.equal((await login('collector', { password: 'wrong' })).status, 401);
+        assert.equal((await login('inactive')).status, 403);
+        for (const [account, role] of [['collector', 'COLLECTOR'], ['admin', 'ADMIN'], ['super', 'SUPER_ADMIN']]) {
+          const result = await login(account);
+          assert.equal(result.status, 200);
+          assert.equal((await request('/me', null, result.data.token)).data.user.role, role);
+        }
+        assert.equal(messages.length, sent);
+        assert.equal((await login('local-resident')).data.code, 'LOGIN_OTP_REQUIRED');
+        const forwarded = await request('/login', { email: 'collector@example.invalid', password }, null,
+          { 'X-Forwarded-For': '192.0.2.4' });
+        assert.equal(forwarded.data.code, 'LOGIN_OTP_REQUIRED');
+        process.env.NODE_ENV = 'production';
+        assert.equal((await login('super')).data.code, 'LOGIN_OTP_REQUIRED');
+      } finally {
+        process.env.NODE_ENV = 'test';
+        process.env.STAFF_LOCAL_PASSWORD_ONLY = 'false';
+      }
+      assert.equal((await login('collector')).data.code, 'LOGIN_OTP_REQUIRED');
     });
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));
