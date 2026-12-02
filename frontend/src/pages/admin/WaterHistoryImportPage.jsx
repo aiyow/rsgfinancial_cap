@@ -173,7 +173,10 @@ export default function WaterHistoryImportPage() {
               <Metric label="Errors" value={preview.summary.errorCount} tone={preview.summary.errorCount ? 'red' : 'slate'} />
               <Metric label="Warnings" value={preview.summary.warningCount} tone={preview.summary.warningCount ? 'amber' : 'slate'} />
             </div>
-            {preview.summary.continuityErrorCount > 0 && <p role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">Meter readings must match between consecutive uploaded months. Check the affected rows below, then preview the corrected workbook.</p>}
+            {preview.summary.continuityErrorCount > 0 && <p role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">Meter readings must match between consecutive uploaded months when verifying live billing or when at least 10 units have mismatches. Check the affected rows below, then preview the corrected workbook.</p>}
+            {preview.summary.continuityWarningCount > 0 && <p role="status" className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+              {preview.summary.continuityWarningCount} unit(s) have continuity mismatches. Import can continue. The later reading in each mismatched pair will be flagged and excluded from forecasting.
+            </p>}
             {preview.errors.map((error) => <p key={error} className="mb-2 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>)}
             {preview.warnings.map((warning) => <p key={warning} className="mb-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{warning}</p>)}
             {preview.usesExistingLiveBilling && <p className="mb-4 rounded-lg bg-sky-50 p-3 text-sm text-sky-800">A live billing batch already exists for this month. Confirming will verify this workbook and refresh forecasts without changing saved billing readings.</p>}

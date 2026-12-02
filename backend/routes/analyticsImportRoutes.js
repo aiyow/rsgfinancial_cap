@@ -9,6 +9,7 @@ import { allowRoles, requireAuth } from "../middleware/authMiddleware.js";
 import { queueForecastWeather } from '../services/forecastMaintenance.js';
 import { validateBody } from "../middleware/validate.js";
 import {
+  nextMonthStart,
   regenerateForecastsFromPeriod,
   regeneratePrescriptiveRecommendations,
 } from "../services/analytics.js";
@@ -23,6 +24,7 @@ import {
 import { validateMeterReading } from "../services/billing.js";
 
 const router = express.Router();
+const MAX_CONTINUITY_WARNING_UNITS = 9;
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -190,7 +192,7 @@ async function historyWaterRate(client, periodStart, existing) {
 
 async function revalidateAnalyticsReadings(client) {
   const result = await client.query(
-    `SELECT m.id, m.unit_id AS "unitId", m.previous_reading AS "previousReading",
+    `SELECT m.id, m.unit_id AS "unitId", p.period_start AS "periodStart", m.previous_reading AS "previousReading",
       m.current_reading AS "currentReading", m.validation_status AS "validationStatus", m.validation_notes AS "validationNotes"
      FROM meter_readings m
      JOIN billing_periods p ON p.id = m.billing_period_id
@@ -200,12 +202,18 @@ async function revalidateAnalyticsReadings(client) {
   const priorByUnit = new Map();
   const updates = [];
   for (const row of result.rows) {
-    const quality = validateMeterReading(Number(row.previousReading), Number(row.currentReading), priorByUnit.get(Number(row.unitId)));
+    const prior = priorByUnit.get(row.unitId);
+    const quality = validateMeterReading(Number(row.previousReading), Number(row.currentReading), prior?.currentReading);
+    if (prior && nextMonthStart(prior.periodStart) === row.periodStart &&
+        Number(prior.currentReading) !== Number(row.previousReading)) {
+      quality.status = 'FLAGGED';
+      quality.notes.push('Opening reading does not match the previous imported month at the saved meter precision.');
+    }
     const notes = quality.notes.join(' ') || null;
     if (row.validationStatus !== quality.status || (row.validationNotes || null) !== notes) {
       updates.push({ id: row.id, status: quality.status, notes });
     }
-    priorByUnit.set(Number(row.unitId), Number(row.currentReading));
+    priorByUnit.set(row.unitId, row);
   }
   for (let offset = 0; offset < updates.length; offset += 500) {
     await client.query(`UPDATE meter_readings m SET validation_status=v.status,validation_notes=v.notes
@@ -360,21 +368,29 @@ router.post("/preview", upload.single("file"), async (req, res, next) => {
     const preview = await parseWorkbook(req.file.buffer, unitsResult.rows);
     const comparableRows = preview.rows.filter(row => !row.errors.length);
     const continuityErrors = await findMeterContinuityErrors(pool, periodStart, comparableRows);
+    const continuityUnits = new Set(continuityErrors.map(row => row.unitId));
+    const usesExistingLiveBilling = existing.rows[0]?.periodType === "LIVE_BILLING";
+    const blocksImport = usesExistingLiveBilling
+      ? continuityUnits.size > 0
+      : continuityUnits.size > MAX_CONTINUITY_WARNING_UNITS;
     const rowsByUnit = new Map(comparableRows.map(row => [String(row.unitId), row]));
-    for (const { unitId, message } of continuityErrors) rowsByUnit.get(unitId).errors.push(message);
+    for (const { unitId, message } of continuityErrors) {
+      rowsByUnit.get(unitId)[blocksImport ? 'errors' : 'warnings'].push(message);
+    }
     return res.json({
       periodMonth: parsedMonth.data,
-      usesExistingLiveBilling: existing.rows[0]?.periodType === "LIVE_BILLING",
+      usesExistingLiveBilling,
       ...preview,
-      valid: preview.valid && continuityErrors.length === 0,
+      valid: preview.valid && !blocksImport,
       summary: {
         rowCount: preview.summary?.rowCount || 0,
         unitCount: preview.summary?.unitCount || unitsResult.rowCount,
         missingReadingCount: preview.summary?.missingReadingCount || 0,
         flaggedCount: preview.rows.filter((row) => row.currentReading !== null && row.previousReading !== null && row.currentReading < row.previousReading).length,
-        errorCount: (preview.summary?.errorCount ?? preview.errors.length) + continuityErrors.length,
-        continuityErrorCount: continuityErrors.length,
-        warningCount: preview.summary?.warningCount || preview.warnings.length,
+        errorCount: (preview.summary?.errorCount ?? preview.errors.length) + (blocksImport ? continuityErrors.length : 0),
+        continuityErrorCount: blocksImport ? continuityUnits.size : 0,
+        continuityWarningCount: blocksImport ? 0 : continuityUnits.size,
+        warningCount: (preview.summary?.warningCount ?? preview.warnings.length) + (blocksImport ? 0 : continuityErrors.length),
       },
     });
   } catch (error) { return next(error); }
@@ -417,19 +433,22 @@ router.post("/", upload.single("file"), async (req, res, next) => {
       return res.status(400).json({ message: "Submit one reading for every valid unit only." });
     }
 
-    const [mismatch] = await findMeterContinuityErrors(client, periodStart, body.readings);
-    if (mismatch) {
+    const continuityErrors = await findMeterContinuityErrors(client, periodStart, body.readings);
+    const continuityUnitCount = new Set(continuityErrors.map(row => row.unitId)).size;
+    const [mismatch] = continuityErrors;
+    const usesExistingLiveBilling = existing.rows[0]?.periodType === "LIVE_BILLING";
+    if (mismatch && (usesExistingLiveBilling || continuityUnitCount > MAX_CONTINUITY_WARNING_UNITS)) {
       await client.query("ROLLBACK");
       return res.status(409).json({
         code: "METER_CONTINUITY_MISMATCH",
-        message: `Unit ${mismatch.unitNumber}. ${mismatch.message} Correct the workbook and preview it again.`,
+        message: `${continuityUnitCount} affected unit(s). Unit ${mismatch.unitNumber}. ${mismatch.message} Correct the workbook and preview it again.`,
       });
     }
 
     if (body.waterRatePerCubicM === undefined) body.waterRatePerCubicM = await historyWaterRate(client, periodStart, existing.rows[0]);
 
     const beforeReadings = existing.rows[0] ? await auditReadings(client, [existing.rows[0].id]) : [];
-    if (existing.rows[0]?.periodType === "LIVE_BILLING") {
+    if (usesExistingLiveBilling) {
       const livePeriod = existing.rows[0];
       if (Math.abs(Number(livePeriod.waterRate) - Number(body.waterRatePerCubicM)) > 0.001) {
         await client.query("ROLLBACK");

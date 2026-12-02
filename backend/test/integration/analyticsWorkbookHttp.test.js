@@ -130,34 +130,46 @@ test('history downloads export legacy readings and retain confirmed original wor
     assert.equal((await previewRaw(raw)).valid, true, 'Matching consecutive readings pass');
     const roundedReading = await rawWorkbook(['UNIT','PREVIOUS','CURRENT'],[['101',120.0004,130],['102',205,210]]);
     assert.equal((await previewRaw(roundedReading)).valid, true, 'Comparison uses the stored meter precision');
-    const invalidContinuity = await previewRaw(mismatchedReading);
-    assert.equal(invalidContinuity.valid, false);
-    assert.equal(invalidContinuity.summary.errorCount, 1);
-    assert.equal(invalidContinuity.summary.continuityErrorCount, 1);
-    assert.match(invalidContinuity.rows[0].errors[0], /PREVIOUS is 120\.001 m³.*saved CURRENT of 120 m³ for February 2026/);
-    assert.deepEqual(invalidContinuity.rows[1].errors, []);
-
-    const insertCount = readingInserts;
-    const rejected = await upload(mismatchedReading, '2026-03');
-    assert.equal(rejected.status, 409, 'A preview that predates a new upload cannot bypass confirmation validation');
-    const rejection = await rejected.json();
-    assert.equal(rejection.code, 'METER_CONTINUITY_MISMATCH');
-    assert.match(rejection.message, /Unit 101.*February 2026/);
-    const directJson = await request('', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ periodMonth: '2026-03', readings: [
-        { unitId: 1, previousReading: 120.001, currentReading: 130 }, { unitId: 2, previousReading: 205, currentReading: 210 },
-      ] }),
-    });
-    assert.equal(directJson.status, 409);
-    assert.equal(readingInserts, insertCount);
-    assert.equal((await query("SELECT COUNT(*)::int AS count FROM billing_periods WHERE period_start='2026-03-01'")).rows[0].count, 0);
+    const continuityPreview = await previewRaw(mismatchedReading);
+    assert.equal(continuityPreview.valid, true);
+    assert.equal(continuityPreview.summary.errorCount, 0);
+    assert.equal(continuityPreview.summary.continuityWarningCount, 1);
+    assert.match(continuityPreview.rows[0].warnings[0], /PREVIOUS is 120\.001 m³.*saved CURRENT of 120 m³ for February 2026/);
+    assert.deepEqual(continuityPreview.rows[1].errors, []);
+    assert.equal((await upload(mismatchedReading, '2026-03')).status, 201);
+    const flags = async month => (await query(`SELECT m.validation_status FROM meter_readings m
+      JOIN billing_periods p ON p.id=m.billing_period_id WHERE p.period_start=$1 ORDER BY unit_id`, [month]))
+      .rows.map(row => row.validation_status);
+    assert.deepEqual(await flags('2026-03-01'), ['FLAGGED', 'VALID']);
 
     const backfilledWorkbook = await rawWorkbook(['UNIT','PREVIOUS','CURRENT'],[['101',100,109.999],['102',200,200]]);
-    const invalidBackfill = await previewRaw(backfilledWorkbook, '2026-01');
-    assert.equal(invalidBackfill.valid, false);
-    assert.match(invalidBackfill.rows[0].errors[0], /CURRENT is 109\.999 m³.*saved PREVIOUS of 110 m³ for February 2026/);
-    assert.equal((await upload(backfilledWorkbook, '2026-01')).status, 409);
-    assert.equal(Number((await query('SELECT current_reading FROM meter_readings WHERE unit_id=1 AND billing_period_id=100')).rows[0].current_reading), 110);
+    const backfillPreview = await previewRaw(backfilledWorkbook, '2026-01');
+    assert.equal(backfillPreview.valid, true);
+    assert.match(backfillPreview.rows[0].warnings[0], /CURRENT is 109\.999 m³.*saved PREVIOUS of 110 m³ for February 2026/);
+    assert.equal((await upload(backfilledWorkbook, '2026-01')).status, 201);
+    assert.deepEqual(await flags('2026-01-01'), ['VALID', 'VALID']);
+    assert.deepEqual(await flags('2026-02-01'), ['FLAGGED', 'VALID']);
+
+    await query(`INSERT INTO units (id, unit_number) SELECT id, (100+id)::text FROM generate_series(3,10) id;
+      INSERT INTO meter_readings (unit_id,billing_period_id,previous_reading,current_reading,validation_status)
+      SELECT id,100,0,10,'VALID' FROM generate_series(3,10) id`);
+    const nine = [['101',111,120], ['102',200,205],
+      ...Array.from({ length: 8 }, (_, i) => [String(103+i), 11, 12])];
+    const nineWorkbook = await rawWorkbook(['UNIT','PREVIOUS','CURRENT'], nine);
+    const ninePreview = await previewRaw(nineWorkbook, '2026-02');
+    assert.equal(ninePreview.summary.continuityWarningCount, 9);
+    assert.equal(ninePreview.valid, true);
+    assert.equal((await upload(nineWorkbook, '2026-02')).status, 201);
+    assert.equal((await flags('2026-02-01')).filter(status => status === 'FLAGGED').length, 9);
+    nine[1][1] = 201;
+    const tenWorkbook = await rawWorkbook(['UNIT','PREVIOUS','CURRENT'], nine);
+    const tenPreview = await previewRaw(tenWorkbook, '2026-02');
+    assert.equal(tenPreview.summary.continuityErrorCount, 10);
+    assert.equal(tenPreview.valid, false);
+    const rejected = await upload(tenWorkbook, '2026-02');
+    assert.equal(rejected.status, 409);
+    assert.equal((await rejected.json()).code, 'METER_CONTINUITY_MISMATCH');
+    assert.equal((await flags('2026-02-01')).filter(status => status === 'FLAGGED').length, 9);
     await query('ROLLBACK TO SAVEPOINT meter_continuity');
     await query('RELEASE SAVEPOINT meter_continuity');
 
