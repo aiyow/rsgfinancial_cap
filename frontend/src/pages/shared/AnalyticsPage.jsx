@@ -11,6 +11,8 @@ import { chartNumber as number, connectForecastLine } from '../../utils/forecast
 import { forecastModelLabel } from '../../utils/forecastModelLabel'
 import UnitWaterAnalytics from '../../components/UnitWaterAnalytics'
 import ForecastMonitoring, { ForecastExplanation } from '../../components/ForecastMonitoring'
+import MonthRangeSelect from '../../components/MonthRangeSelect'
+import { DEFAULT_MONTH_RANGE, monthlyRange } from '../../utils/monthlyRange'
 
 function valueOrDash(value, suffix = '') {
   return value === null || value === undefined ? '-' : `${Number(value).toFixed(2)}${suffix}`
@@ -36,20 +38,11 @@ function billTooltip(value, name) {
   return [waterBillAmount.format(value), name]
 }
 
-const forecastRanges = [
-  { value: 'twoMonths', label: '2 months', months: 2 },
-  { value: 'fourMonths', label: '4 months', months: 4 },
-  { value: 'sixMonths', label: '6 months', months: 6 },
-  { value: 'twelveMonths', label: '12 months', months: 12 },
-]
-
-function filterChartRows(rows, range) {
-  const months = forecastRanges.find((option) => option.value === range)?.months || 12
-  return rows.slice(-months)
-}
 
 export default function AnalyticsPage() {
   const { token, user } = useAuth()
+  const canViewForecastQuality = user?.role === 'SUPER_ADMIN'
+  const canViewForecastDetails = canViewForecastQuality || user?.role === 'ADMIN'
   const [data, setData] = useState(null)
   const [recommendations, setRecommendations] = useState([])
   const [recommendationBusyId, setRecommendationBusyId] = useState(null)
@@ -59,8 +52,8 @@ export default function AnalyticsPage() {
   const [recommendationSearch, setRecommendationSearch] = useState('')
   const [expandedRecommendationId, setExpandedRecommendationId] = useState(null)
   const prescriptiveRecommendationsRef = useRef(null)
-  const [consumptionRange, setConsumptionRange] = useState('sixMonths')
-  const [waterBillRange, setWaterBillRange] = useState('sixMonths')
+  const [waterRange, setWaterRange] = useState(DEFAULT_MONTH_RANGE)
+  const [comparisonRange, setComparisonRange] = useState(DEFAULT_MONTH_RANGE)
   const [showForecastQuality, setShowForecastQuality] = useState(false)
   const [refreshingForecasts, setRefreshingForecasts] = useState(false)
   const [unitAnalyticsVersion, setUnitAnalyticsVersion] = useState(0)
@@ -138,7 +131,14 @@ export default function AnalyticsPage() {
   const usageReview = latestEvaluation?.usageReview
   const hasAnalyticsData = Boolean(data && ((data.latestForecast?.total || 0) > 0 || data.diagnostics.length > 0 ||
     data.flaggedReadings.length > 0 || data.chartSeries.length > 0))
-  const rawChartData = (data?.chartSeries || []).map((row) => ({
+  const waterHistory = monthlyRange(data?.chartSeries ?? [], waterRange, {
+    actualFields: ['actualConsumption', 'actualWaterBill'],
+    projectionFields: ['projectedConsumption', 'projectedWaterBill'],
+  })
+  const monthlyComparisons = monthlyRange(data?.evaluationHistory ?? [], comparisonRange, {
+    monthField: 'forecastForMonth', fillGaps: false,
+  })
+  const rawChartData = waterHistory.rows.map((row) => ({
     ...row,
     label: monthLabel(row.month),
     actualConsumption: number(row.actualConsumption),
@@ -152,8 +152,6 @@ export default function AnalyticsPage() {
     'projectedWaterBill',
     'forecastWaterBill',
   )
-  const consumptionChartData = filterChartRows(chartData, consumptionRange)
-  const waterBillChartData = filterChartRows(chartData, waterBillRange)
   const recommendationSummary = {
     active: recommendations.length,
     high: recommendations.filter((recommendation) => recommendation.priority === 'HIGH').length,
@@ -180,7 +178,7 @@ export default function AnalyticsPage() {
       {data && !hasAnalyticsData ? (
         <Panel title="No analytics data yet" description="No analytics data yet. Import historical readings first.">
           {user.role === 'SUPER_ADMIN'
-            ? <Link to="/super-admin/history-import" className="inline-flex rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white">Upload Water History</Link>
+            ? <Link to="/super-admin/forecast-data?view=uploads" className="inline-flex rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white">Upload Water History</Link>
             : <EmptyRow message="Ask a Super Admin to upload historical readings to start the analytics history." />}
         </Panel>
       ) : (
@@ -209,9 +207,9 @@ export default function AnalyticsPage() {
             )}
           </Panel>
 
-          <section>
-            <button type="button" onClick={() => setShowForecastQuality((current) => !current)} aria-expanded={showForecastQuality} className="inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-white px-4 py-2.5 text-sm font-bold text-emerald-800 shadow-sm transition hover:border-emerald-700 hover:bg-emerald-700 hover:text-white"><ChartNoAxesCombined size={17} />{showForecastQuality ? 'Hide forecast quality metrics' : 'Show forecast quality metrics'}</button>
-            {showForecastQuality && <div className="mt-4 space-y-4">
+          {canViewForecastQuality && <section>
+            <button type="button" onClick={() => setShowForecastQuality((current) => !current)} aria-expanded={showForecastQuality} aria-controls="forecast-quality" className="inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-white px-4 py-2.5 text-sm font-bold text-emerald-800 shadow-sm transition hover:border-emerald-700 hover:bg-emerald-700 hover:text-white"><ChartNoAxesCombined size={17} />{showForecastQuality ? 'Hide forecast quality metrics' : 'Show forecast quality metrics'}</button>
+            <div id="forecast-quality" role="region" aria-label="Forecast quality metrics" className="mt-4 space-y-4" hidden={!showForecastQuality}>
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                 <Metric label="Holdout month" value={month(data?.evaluationMonth)} accent="blue" icon={CalendarDays} />
                 <Metric label="Overall derived accuracy" value={valueOrDash(metrics.accuracy, '%')} accent="green" icon={Gauge} />
@@ -228,7 +226,13 @@ export default function AnalyticsPage() {
               {usageReview && <UsageQualityPanel review={usageReview} overallCount={metrics.evaluatedCount || 0} evaluatedMonth={latestEvaluation.forecastForMonth} />}
               <Panel title="Monthly forecast comparison" description="Retrospective evaluation: each forecast uses only readings before the evaluated month. Historical forecasts may be recalculated when you refresh.">
                 <p className="mb-4 text-sm leading-6 text-slate-600">Lower MAE, RMSE, and WAPE indicate smaller prediction errors. Derived accuracy = max(0, 100 − WAPE); it is not a probability. WAPE and accuracy are unavailable when total actual consumption is zero.</p>
-                {data?.evaluationHistory?.length ? <MonthlyComparisonTable rows={data.evaluationHistory.slice(-12)} /> : <EmptyRow message="Import a later actual month to compare forecasts with readings." />}
+                {monthlyComparisons.rows.length ? (
+                  <>
+                    <div className="mb-3 flex justify-end"><MonthRangeSelect label="Forecast comparison range" value={comparisonRange}
+                      onChange={setComparisonRange} historyMonths={monthlyComparisons.historyMonths} /></div>
+                    <MonthlyComparisonTable rows={monthlyComparisons.rows} />
+                  </>
+                ) : <EmptyRow message="Import a later actual month to compare forecasts with readings." />}
                 <p className="mt-3 text-xs text-slate-500">Model and baseline scores use the same units each month. Units with only valid zero readings through the evaluated month are excluded from those scores.</p>
               </Panel>
               {latestEvaluation?.metrics.evaluatedCount > 0 && latestEvaluation.totals && (
@@ -248,45 +252,51 @@ export default function AnalyticsPage() {
                   </div>
                 </Panel>
               )}
-            </div>}
+              {data?.factorMonitoring && <ForecastMonitoring monitoring={data.factorMonitoring} token={token} onEvaluated={refreshFactorResults} />}
+            </div>
+          </section>}
+
+          <section className="min-w-0 space-y-3" aria-labelledby="water-trends-title">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <h2 id="water-trends-title" className="text-base font-bold text-[var(--ink)]">Water trends</h2>
+              <MonthRangeSelect label="Water chart range" value={waterRange} onChange={setWaterRange} historyMonths={waterHistory.historyMonths} />
+            </div>
+            <div className="grid gap-6 xl:grid-cols-2">
+              <ChartCard title="Historical vs Projected Water Consumption" description="Monthly total consumption in cubic meters.">
+                {chartData.length ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 20 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis dataKey="label" angle={-25} textAnchor="end" height={70} interval="preserveStartEnd" minTickGap={16} tickMargin={8} tick={{ fontSize: 11 }} />
+                      <YAxis unit=" m3" tick={{ fontSize: 12 }} />
+                      <Tooltip formatter={consumptionTooltip} />
+                      <Legend />
+                      <Area type="monotone" dataKey="actualConsumption" name="Historical actual" stroke="#2563eb" fill="#93c5fd" fillOpacity={0.28} strokeWidth={3} dot={{ r: 3, fill: '#fff', strokeWidth: 2 }} activeDot={{ r: 6 }} animationBegin={0} animationDuration={1200} animationEasing="ease-out" />
+                      <Area type="monotone" dataKey="forecastConsumption" name="Projected forecast" stroke="#7c3aed" fill="#c4b5fd" fillOpacity={0.2} strokeWidth={3} strokeDasharray="7 5" dot={{ r: 3, fill: '#fff', strokeWidth: 2 }} activeDot={{ r: 6 }} animationBegin={140} animationDuration={1200} animationEasing="ease-out" />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                ) : <EmptyRow message="No chart data is available yet." />}
+              </ChartCard>
+
+              <ChartCard title="Historical vs Projected Water Bill" description="Monthly total water charges from actual readings and forecasts.">
+                {chartData.length ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 20 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis dataKey="label" angle={-25} textAnchor="end" height={70} interval="preserveStartEnd" minTickGap={16} tickMargin={8} tick={{ fontSize: 11 }} />
+                      <YAxis width="auto" tick={{ fontSize: 12 }} tickFormatter={waterBillAxis.format} />
+                      <Tooltip formatter={billTooltip} />
+                      <Legend />
+                      <Area type="monotone" dataKey="actualWaterBill" name="Historical actual" stroke="#059669" fill="#86efac" fillOpacity={0.24} strokeWidth={3} dot={{ r: 3, fill: '#fff', strokeWidth: 2 }} activeDot={{ r: 6 }} animationBegin={0} animationDuration={1200} animationEasing="ease-out" />
+                      <Area type="monotone" dataKey="forecastWaterBill" name="Projected forecast" stroke="#ea580c" fill="#fdba74" fillOpacity={0.18} strokeWidth={3} strokeDasharray="7 5" dot={{ r: 3, fill: '#fff', strokeWidth: 2 }} activeDot={{ r: 6 }} animationBegin={140} animationDuration={1200} animationEasing="ease-out" />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                ) : <EmptyRow message="No chart data is available yet." />}
+              </ChartCard>
+            </div>
           </section>
 
-          <div className="grid gap-6 xl:grid-cols-2">
-            <ChartCard title="Historical vs Projected Water Consumption" description="Monthly total consumption in cubic meters." filter={<ForecastRangeFilter value={consumptionRange} onChange={setConsumptionRange} />}>
-              {consumptionChartData.length ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={consumptionChartData} margin={{ top: 10, right: 16, left: 0, bottom: 20 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                    <XAxis dataKey="label" angle={-25} textAnchor="end" height={70} interval={0} tickMargin={8} tick={{ fontSize: 11 }} />
-                    <YAxis unit=" m3" tick={{ fontSize: 12 }} />
-                    <Tooltip formatter={consumptionTooltip} />
-                    <Legend />
-                    <Area type="monotone" dataKey="actualConsumption" name="Historical actual" stroke="#2563eb" fill="#93c5fd" fillOpacity={0.28} strokeWidth={3} dot={{ r: 3, fill: '#fff', strokeWidth: 2 }} activeDot={{ r: 6 }} animationBegin={0} animationDuration={1200} animationEasing="ease-out" />
-                    <Area type="monotone" dataKey="forecastConsumption" name="Projected forecast" stroke="#7c3aed" fill="#c4b5fd" fillOpacity={0.2} strokeWidth={3} strokeDasharray="7 5" dot={{ r: 3, fill: '#fff', strokeWidth: 2 }} activeDot={{ r: 6 }} connectNulls animationBegin={140} animationDuration={1200} animationEasing="ease-out" />
-                  </AreaChart>
-                </ResponsiveContainer>
-              ) : <EmptyRow message="No chart data is available yet." />}
-            </ChartCard>
-
-            <ChartCard title="Historical vs Projected Water Bill" description="Monthly total water charges from actual readings and forecasts." filter={<ForecastRangeFilter value={waterBillRange} onChange={setWaterBillRange} />}>
-              {waterBillChartData.length ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={waterBillChartData} margin={{ top: 10, right: 16, left: 0, bottom: 20 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                    <XAxis dataKey="label" angle={-25} textAnchor="end" height={70} interval={0} tickMargin={8} tick={{ fontSize: 11 }} />
-                    <YAxis width="auto" tick={{ fontSize: 12 }} tickFormatter={waterBillAxis.format} />
-                    <Tooltip formatter={billTooltip} />
-                    <Legend />
-                    <Area type="monotone" dataKey="actualWaterBill" name="Historical actual" stroke="#059669" fill="#86efac" fillOpacity={0.24} strokeWidth={3} dot={{ r: 3, fill: '#fff', strokeWidth: 2 }} activeDot={{ r: 6 }} animationBegin={0} animationDuration={1200} animationEasing="ease-out" />
-                    <Area type="monotone" dataKey="forecastWaterBill" name="Projected forecast" stroke="#ea580c" fill="#fdba74" fillOpacity={0.18} strokeWidth={3} strokeDasharray="7 5" dot={{ r: 3, fill: '#fff', strokeWidth: 2 }} activeDot={{ r: 6 }} connectNulls animationBegin={140} animationDuration={1200} animationEasing="ease-out" />
-                  </AreaChart>
-                </ResponsiveContainer>
-              ) : <EmptyRow message="No chart data is available yet." />}
-            </ChartCard>
-          </div>
-
-          {data?.factorMonitoring && <ForecastMonitoring monitoring={data.factorMonitoring} token={token} onEvaluated={refreshFactorResults} />}
-          <UnitWaterAnalytics token={token} refreshKey={unitAnalyticsVersion}
+          <UnitWaterAnalytics token={token} refreshKey={unitAnalyticsVersion} showForecastDetails={canViewForecastDetails}
             previewSource={data?.latestForecast?.historicalPreview ? data.latestForecast : undefined} />
 
           <div ref={prescriptiveRecommendationsRef} className="scroll-mt-20">
@@ -352,7 +362,7 @@ export default function AnalyticsPage() {
               </p>
             )}
             {data?.diagnostics.length ? (
-              <ForecastResultsTable rows={data.diagnostics} showDetails={Boolean(data.factorMonitoring)} />
+              <ForecastResultsTable rows={data.diagnostics} showDetails={canViewForecastDetails} />
             ) : <EmptyRow message="No forecast has a matching actual month yet. Import five months, then import the holdout month." />}
           </Panel>
 
@@ -392,11 +402,11 @@ function ForecastResultsTable({ rows, showDetails }) {
   const numericCell = 'whitespace-nowrap px-3 py-3 text-right tabular-nums'
   const badge = 'inline-block rounded-full px-2.5 py-1 text-xs font-bold'
   const volume = (value) => value == null ? '—' : `${Number(value).toFixed(3)} m³`
-  const columnWidths = showDetails ? [7, 11, 11, 9, 10, 12, 13, 10, 17] : [12, 18, 22, 14, 15, 19]
+  const columnWidths = [12, 18, 22, 14, 15, 19]
 
   return (
     <div className="max-h-[31rem] overflow-auto overscroll-contain rounded-xl border border-slate-200 focus-visible:outline-2 focus-visible:outline-emerald-600" role="region" aria-label="Predicted versus actual results" tabIndex={0}>
-      <table className={`w-full table-fixed text-left text-sm ${showDetails ? 'min-w-[72rem]' : 'min-w-[46rem]'}`}>
+      <table className="w-full min-w-[46rem] table-fixed text-left text-sm">
         <colgroup>
           {columnWidths.map((width, index) => <col key={index} style={{ width: width + '%' }} />)}
         </colgroup>
@@ -408,8 +418,6 @@ function ForecastResultsTable({ rows, showDetails }) {
             <th scope="col" className="px-3 py-3 text-right">Actual</th>
             <th scope="col" className="px-3 py-3 text-right">Absolute error</th>
             <th scope="col" className="px-3 py-3">Status</th>
-            {showDetails && ['Method used', 'Months of history', 'Feature-set version'].map(label =>
-              <th key={label} scope="col" className="px-3 py-3">{label}</th>)}
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-200">
@@ -417,8 +425,6 @@ function ForecastResultsTable({ rows, showDetails }) {
             const ready = row.status === 'READY'
             const valid = ready && row.actualValidationStatus === 'VALID'
             const status = ready ? row.actualValidationStatus || 'NO ACTUAL' : row.status
-            let predictionNote = row.reason
-            if (ready) predictionNote = showDetails || row.modelName === 'RIDGE_REGRESSION' ? null : forecastModelLabel(row.modelName)
             return (
               <tr key={`${row.unitId}-${row.forecastForMonth}`} className={valid ? 'hover:bg-slate-50' : 'bg-amber-50/60'}>
                 <th scope="row" className="whitespace-nowrap px-3 py-3 font-bold">Unit {row.unitNumber}</th>
@@ -427,7 +433,8 @@ function ForecastResultsTable({ rows, showDetails }) {
                 </td>
                 <td className="px-3 py-3 text-right">
                   <span className="whitespace-nowrap tabular-nums">{row.predictedConsumption == null ? 'No forecast' : volume(row.predictedConsumption)}</span>
-                  {predictionNote && <span className="mt-0.5 block text-xs leading-snug text-slate-600">{predictionNote}</span>}
+                  {!ready && row.reason && <span className="mt-0.5 block text-xs leading-snug text-slate-600">{row.reason}</span>}
+                  {showDetails && row.details && <div><ForecastExplanation details={row.details} unitNumber={row.unitNumber} /></div>}
                 </td>
                 <td className={numericCell}>{volume(row.actualConsumption)}</td>
                 <td className={numericCell}>{volume(row.absoluteError)}</td>
@@ -436,14 +443,6 @@ function ForecastResultsTable({ rows, showDetails }) {
                     ? <span className={`${badge} bg-slate-100 text-slate-700`}>Excluded · All-zero history</span>
                     : <span className={`${badge} ${valid ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>{status?.replaceAll('_', ' ')}</span>}
                 </td>
-                {showDetails && <>
-                  <td className="px-3 py-3">{forecastModelLabel(row.modelName, row.status)}</td>
-                  <td className="px-3 py-3 tabular-nums">{row.sampleCount ?? '—'}</td>
-                  <td className="px-3 py-3 [overflow-wrap:anywhere]">
-                    {row.details?.version ?? '—'}
-                    <ForecastExplanation details={row.details} unitNumber={row.unitNumber} />
-                  </td>
-                </>}
               </tr>
             )
           })}
@@ -537,26 +536,16 @@ function UsageQualityPanel({ review, overallCount, evaluatedMonth }) {
   </Panel>
 }
 
-function ChartCard({ title, description, filter, children }) {
+function ChartCard({ title, description, children }) {
   return (
     <div className="collector-chart-panel min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"><div><h3 className="text-base font-black text-[var(--ink)]">{title}</h3><p className="mt-1 text-sm text-[var(--muted)]">{description}</p></div>{filter}</div>
+      <h3 className="text-base font-black text-[var(--ink)]">{title}</h3>
+      <p className="mt-1 text-sm text-[var(--muted)]">{description}</p>
       <div className="mt-5 h-72">{children}</div>
     </div>
   )
 }
 
-function ForecastRangeFilter({ value, onChange }) {
-  const [open, setOpen] = useState(false)
-  const selected = forecastRanges.find((option) => option.value === value) || forecastRanges[2]
-
-  function selectRange(nextValue) {
-    onChange(nextValue)
-    setOpen(false)
-  }
-
-  return <div className="relative w-44 shrink-0"><p className="mb-1 text-[11px] font-medium text-[var(--muted)]">Viewing</p><button type="button" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen((current) => !current)} className="flex w-full items-center justify-between gap-2 rounded-lg border border-emerald-600 bg-white px-3 py-1.5 text-left text-xs font-bold text-emerald-700 shadow-sm outline-none transition hover:bg-emerald-50 focus:ring-2 focus:ring-emerald-200"><span>Last {selected.label}</span><ChevronDown size={15} className={`shrink-0 transition ${open ? 'rotate-180' : ''}`} /></button>{open && <div className="absolute right-0 top-[calc(100%+6px)] z-10 w-48 rounded-xl border border-slate-200 bg-white p-2 shadow-xl" role="listbox" aria-label="Forecast statistical filter"><p className="px-2 pb-1.5 text-[10px] font-black capitalize tracking-[0.14em] text-[var(--muted)]">Forecast range</p><div className="grid grid-cols-1 gap-1">{forecastRanges.map((option) => <button key={option.value} type="button" role="option" aria-selected={option.value === value} onClick={() => selectRange(option.value)} className={`rounded-md px-2 py-1.5 text-left text-[11px] font-bold transition ${option.value === value ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-emerald-50 hover:text-emerald-700'}`}>Last {option.label}</button>)}</div></div>}</div>
-}
 
 function recommendationTypeLabel(type) {
   return {

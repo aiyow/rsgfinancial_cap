@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ChevronDown, LoaderCircle, Mail, RotateCcw, TriangleAlert } from 'lucide-react'
+import { ChevronDown, Download, LoaderCircle, Mail, RotateCcw, TriangleAlert } from 'lucide-react'
 import DashboardLayout, { EmptyRow, Panel } from '../../components/DashboardLayout'
 import NoticeToast from '../../components/NoticeToast'
 import UnpublishBatchModal from '../../components/UnpublishBatchModal'
 import useAuth from '../../hooks/useAuth'
-import { apiRequest } from '../../services/api'
+import { apiFile, apiRequest } from '../../services/api'
 
 function emailSummaryMessage(summary) {
   if (!summary) return ''
@@ -41,6 +41,84 @@ function deliveryMatches(delivery, filter) {
 
 const unitNumberCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 const SOAS_PER_PAGE = 10
+const peso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' })
+const dueDateFormat = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+const batchColumns = [
+  ['Select', 'w-14'], ['Unit', 'w-[5.5rem]'], ['Payer'], ['Due date', 'w-28'],
+  ['Publish status', 'w-24'], ['Email delivery', 'w-[7.5rem]'], ['Total', 'w-[7.75rem]', 'text-right'],
+  ['Actions', 'w-52', 'text-right'],
+]
+const cellClass = 'block min-w-0 @min-[55rem]:table-cell @min-[55rem]:px-2.5 @min-[55rem]:py-2.5'
+const mobileLabel = 'mb-1 block text-xs font-semibold text-slate-500 @min-[55rem]:hidden'
+const rowAction = 'inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-bold transition disabled:opacity-50'
+
+function formatDueDate(value) {
+  const date = new Date(`${String(value ?? '').slice(0, 10)}T00:00:00Z`)
+  return Number.isNaN(date.getTime()) ? '—' : dueDateFormat.format(date)
+}
+
+function BatchSoaTable({ bills, selectedIds, busy, onSelect, onUnpublish, onRetry, onResend }) {
+  return (
+    <div className="@container">
+      <div className="@min-[55rem]:overflow-hidden @min-[55rem]:rounded-xl @min-[55rem]:border @min-[55rem]:border-[var(--border)]">
+        <table role="table" aria-label="Statements of account" className="block w-full text-left text-sm @min-[55rem]:table @min-[55rem]:table-fixed">
+          <colgroup className="hidden @min-[55rem]:table-column-group">
+            {batchColumns.map(([label, width]) => <col key={label} className={width} />)}
+          </colgroup>
+          <thead role="rowgroup" className="sr-only bg-slate-50 text-xs text-slate-600 @min-[55rem]:not-sr-only">
+            <tr role="row">{batchColumns.map(([label, , alignment]) => (
+              <th key={label} scope="col" role="columnheader" className={`px-2.5 py-3 ${alignment ?? ''}`}>{label}</th>
+            ))}</tr>
+          </thead>
+          <tbody role="rowgroup" className="grid gap-3 @min-[55rem]:table-row-group @min-[55rem]:divide-y @min-[55rem]:divide-[var(--border)]">
+            {bills.map(bill => {
+              const failed = Number(bill.emailDelivery?.failed || 0)
+              const sent = Number(bill.emailDelivery?.sent || 0)
+              const published = Boolean(bill.publishedAt)
+              return (
+                <tr key={bill.id} role="row" className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-x-3 gap-y-2 rounded-xl border border-[var(--border)] p-3 @min-[55rem]:table-row @min-[55rem]:border-0 @min-[55rem]:p-0 @min-[55rem]:hover:bg-slate-50">
+                  <td role="cell" className={`${cellClass} col-start-2 row-start-1 justify-self-end @min-[55rem]:p-0 @min-[55rem]:text-center`}>
+                    <label className="inline-grid size-11 cursor-pointer place-items-center rounded-lg hover:bg-emerald-50">
+                      <input type="checkbox" className="size-5 cursor-pointer accent-emerald-700 disabled:cursor-not-allowed" checked={selectedIds.includes(bill.id)} disabled={busy} aria-label={`Select SOA for Unit ${bill.unitNumber}`} onChange={() => onSelect(bill.id)} />
+                    </label>
+                  </td>
+                  <th role="rowheader" scope="row" className={`${cellClass} col-start-1 row-start-1 font-black [overflow-wrap:anywhere]`}>Unit {bill.unitNumber}</th>
+                  <td role="cell" className={`${cellClass} col-span-2 row-start-2 [overflow-wrap:anywhere]`}>{bill.payerName || 'Unassigned'}</td>
+                  <td role="cell" className={`${cellClass} col-start-1 row-start-3 whitespace-nowrap`}>
+                    <span aria-hidden="true" className={mobileLabel}>Due date</span>
+                    {formatDueDate(bill.dueDate)}
+                  </td>
+                  <td role="cell" className={`${cellClass} col-start-1 row-start-4 self-start @min-[55rem]:align-middle`}>
+                    <span aria-hidden="true" className={mobileLabel}>Publish status</span>
+                    <span className={`inline-block rounded-full px-2.5 py-1 text-xs font-bold leading-tight ${published ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{published ? 'Published' : 'Hidden'}</span>
+                  </td>
+                  <td role="cell" className={`${cellClass} col-start-2 row-start-4 self-start @min-[55rem]:align-middle`}>
+                    <span aria-hidden="true" className={mobileLabel}>Email delivery</span>
+                    {published ? (
+                      <span className={`inline-block rounded-lg px-2.5 py-1 text-xs font-bold leading-tight ${failed ? 'bg-rose-50 text-rose-700' : 'bg-sky-50 text-sky-700'}`}>{deliveryLabel(bill.emailDelivery)}</span>
+                    ) : '—'}
+                  </td>
+                  <td role="cell" className={`${cellClass} col-start-2 row-start-3 text-right font-black tabular-nums [overflow-wrap:anywhere]`}>
+                    <span aria-hidden="true" className={mobileLabel}>Total</span>
+                    {bill.totalAmount == null || !Number.isFinite(Number(bill.totalAmount)) ? '—' : peso.format(bill.totalAmount)}
+                  </td>
+                  <td role="cell" className={`${cellClass} col-span-2 row-start-5 border-t border-[var(--border)] pt-2.5 @min-[55rem]:border-0`}>
+                    <div className="flex flex-wrap items-center gap-1.5 @min-[55rem]:justify-end">
+                      <Link className={`${rowAction} border-slate-300 bg-white text-slate-700 hover:bg-slate-50`} to={`/admin/soa/bills/${bill.id}`}>{published ? 'Open SOA' : 'Review / Publish'}</Link>
+                      {published && <button type="button" disabled={busy} onClick={() => onUnpublish(bill)} className={`${rowAction} border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100`}>Unpublish</button>}
+                      {published && failed > 0 && <button type="button" disabled={busy} onClick={() => onRetry(bill)} className={`${rowAction} border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100`}><RotateCcw size={14} aria-hidden="true" />Retry email</button>}
+                      {published && sent + failed > 0 && <button type="button" disabled={busy} onClick={() => onResend(bill)} className={`${rowAction} border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100`}><Mail size={14} aria-hidden="true" />Resend SOA</button>}
+                    </div>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
 
 function FilterPopover({ label, onSelect, onToggle, open, options, value }) {
   const selected = options.find((option) => option.value === value) || options[0]
@@ -75,6 +153,7 @@ export default function AdminSoaBatchPage() {
   const [deliveryMenuOpen, setDeliveryMenuOpen] = useState(false)
   const [page, setPage] = useState(1)
   const [busy, setBusy] = useState(false)
+  const [downloading, setDownloading] = useState(false)
   const [notice, setNotice] = useState({ error: '', message: '' })
   const [publishConfirmation, setPublishConfirmation] = useState(null)
   const [actionConfirmation, setActionConfirmation] = useState(null)
@@ -116,6 +195,27 @@ export default function AdminSoaBatchPage() {
     load()
     return () => { active = false }
   }, [periodId, token])
+
+  async function downloadBatch() {
+    if (downloading || !bills.length) return
+    setDownloading(true)
+    setNotice({ error: '', message: '' })
+    try {
+      const blob = await apiFile(`/api/billing-periods/${periodId}/soa-batch.pdf`, { token, cache: 'no-store' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `billing-batch-${periodId}.pdf`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (error) {
+      setNotice({ error: error.message, message: '' })
+    } finally {
+      setDownloading(false)
+    }
+  }
 
   function toggleSelection(billId) {
     if (busy) return
@@ -263,7 +363,14 @@ export default function AdminSoaBatchPage() {
 
   return (
     <DashboardLayout title="Forwarded billing batch" description="Open any read-only Statement of Account in this batch.">
-      <div><Link to="/admin/soa" className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-bold">Back to forwarded batches</Link></div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Link to="/admin/soa" className="inline-flex min-h-11 items-center rounded-lg border border-slate-300 px-4 py-2 text-sm font-bold">Back to forwarded batches</Link>
+        <button type="button" disabled={!bills.length || downloading} aria-busy={downloading} onClick={downloadBatch}
+          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-bold !text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">
+          {downloading ? <LoaderCircle size={17} aria-hidden="true" className="motion-safe:animate-spin" /> : <Download size={17} aria-hidden="true" />}
+          {downloading ? 'Preparing PDF…' : 'Download batch PDF'}
+        </button>
+      </div>
       <NoticeToast key={notice.error || notice.message || 'empty'} error={notice.error} message={notice.message} />
       <Panel title={`${bills.length} Statements of Account`} description={`${publishedCount} published to Residents | ${unpublished.length} still hidden`}>
         <div className="mb-5 flex flex-wrap gap-3">
@@ -281,7 +388,8 @@ export default function AdminSoaBatchPage() {
             {selectedIds.length > 0 && <button type="button" disabled={busy} onClick={() => setSelectedIds([])} className="min-h-11 rounded-lg px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50">Clear selection ({selectedIds.length})</button>}
           </div>
         </div>
-        <div className="overflow-x-auto rounded-xl border border-slate-100"><table className="w-full min-w-[1080px] text-left text-sm"><thead className="bg-slate-50 text-xs capitalize tracking-wide text-slate-500"><tr><th className="px-4 py-3">Select</th><th className="px-4 py-3">Unit</th><th className="px-4 py-3">Payer</th><th className="px-4 py-3">Due date</th><th className="px-4 py-3">Publish status</th><th className="px-4 py-3">Email delivery</th><th className="px-4 py-3">Total</th><th className="px-4 py-3 text-right">Actions</th></tr></thead><tbody className="divide-y divide-slate-300">{visibleBills.map((bill) => <tr key={bill.id} className="hover:bg-slate-50"><td className="px-4 py-3"><label className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-lg hover:bg-emerald-50"><input type="checkbox" className="size-5 cursor-pointer accent-emerald-700 disabled:cursor-not-allowed" checked={selectedIds.includes(bill.id)} disabled={busy} aria-label={`Select SOA for Unit ${bill.unitNumber}`} onChange={() => toggleSelection(bill.id)} /></label></td><td className="px-4 py-3 font-black">Unit {bill.unitNumber}</td><td className="px-4 py-3">{bill.payerName || 'Unassigned'}</td><td className="px-4 py-3 whitespace-nowrap">{String(bill.dueDate).slice(0, 10)}</td><td className="px-4 py-3">{bill.publishedAt ? <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700">Published</span> : <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">Hidden</span>}</td><td className="px-4 py-3">{bill.publishedAt && <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${Number(bill.emailDelivery?.failed || 0) ? 'bg-rose-50 text-rose-700' : 'bg-sky-50 text-sky-700'}`}>{deliveryLabel(bill.emailDelivery)}</span>}</td><td className="px-4 py-3 font-black whitespace-nowrap">PHP {Number(bill.totalAmount).toFixed(2)}</td><td className="px-4 py-3"><div className="flex justify-end gap-2"><Link className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700" to={`/admin/soa/bills/${bill.id}`}>{bill.publishedAt ? 'Open SOA' : 'Review / Publish'}</Link>{bill.publishedAt && <button type="button" disabled={busy} onClick={() => requestUnpublish(bill)} className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50">Unpublish</button>}{bill.publishedAt && Number(bill.emailDelivery?.failed || 0) > 0 && <button type="button" disabled={busy} onClick={() => retryEmail(bill)} className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 disabled:opacity-50"><RotateCcw size={14} />Retry email</button>}{bill.publishedAt && (Number(bill.emailDelivery?.sent || 0) + Number(bill.emailDelivery?.failed || 0)) > 0 && <button type="button" disabled={busy} onClick={() => requestResendEmail(bill)} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"><Mail size={14} />Resend SOA</button>}</div></td></tr>)}</tbody></table></div>
+        {visibleBills.length > 0 && <BatchSoaTable bills={visibleBills} selectedIds={selectedIds} busy={busy}
+          onSelect={toggleSelection} onUnpublish={requestUnpublish} onRetry={retryEmail} onResend={requestResendEmail} />}
         {filteredBills.length > 0 && <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-slate-500">Page {currentPage} of {totalPages}</p><div className="flex gap-2"><button type="button" disabled={currentPage === 1} onClick={() => setPage((current) => Math.max(1, current - 1))} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-50">Previous</button><button type="button" disabled={currentPage === totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-50">Next</button></div></div>}
         {bills.length === 0 && <EmptyRow message="No forwarded SOAs found for this batch." />}
         {bills.length > 0 && filteredBills.length === 0 && <EmptyRow message="No SOAs match the selected filters." />}

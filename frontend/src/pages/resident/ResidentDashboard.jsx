@@ -4,13 +4,16 @@ import {
   Bar, CartesianGrid, ComposedChart, Legend, Line, LineChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
-import { Activity, ChevronDown, CircleCheck, Clock3, Lightbulb, ListFilter, ReceiptText } from 'lucide-react'
+import { Activity, ChevronDown, CircleCheck, Clock3, Lightbulb, ReceiptText } from 'lucide-react'
 import DashboardLayout, { EmptyRow, Panel } from '../../components/DashboardLayout'
 import useAuth from '../../hooks/useAuth'
 import { apiRequest } from '../../services/api'
 import { isWaterOnly, payableBalance, payablePaid } from '../../utils/chargePayments'
-import { paddedDomain } from '../../utils/forecastChart'
+import { connectForecastLine, paddedDomain } from '../../utils/forecastChart'
+import { DEFAULT_MONTH_RANGE, monthKey } from '../../utils/monthlyRange'
+import { buildUnitWaterAnalytics } from '../../utils/unitWaterAnalytics'
 import ChargePaymentSummary from '../../components/ChargePaymentSummary'
+import MonthRangeSelect from '../../components/MonthRangeSelect'
 
 function number(value) {
   return value === null || value === undefined ? null : Number(value)
@@ -58,8 +61,7 @@ export default function ResidentDashboard() {
   const [analyticsUnits, setAnalyticsUnits] = useState([])
   const [recommendations, setRecommendations] = useState([])
   const [selectedUnitId, setSelectedUnitId] = useState('')
-  const [chartRange, setChartRange] = useState('RESET')
-  const [chartRangeMenuOpen, setChartRangeMenuOpen] = useState(false)
+  const [chartRange, setChartRange] = useState(DEFAULT_MONTH_RANGE)
   const [unitMenuOpen, setUnitMenuOpen] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -99,55 +101,29 @@ export default function ResidentDashboard() {
   const history = useMemo(() => selectedUnit?.history || [], [selectedUnit?.history])
   const resetIndex = useMemo(() => latestMeterResetIndex(history), [history])
   const historySinceReset = useMemo(() => (resetIndex >= 0 ? history.slice(resetIndex) : history), [history, resetIndex])
-  const chartHistory = useMemo(() => {
-    const baseHistory = chartRange === 'RESET' ? historySinceReset : history
-    const monthCount = Number(chartRange)
-    return Number.isInteger(monthCount) ? baseHistory.slice(-monthCount) : baseHistory
-  }, [chartRange, history, historySinceReset])
   const validHistory = useMemo(() => historySinceReset.filter((reading) => reading.validationStatus === 'VALID'), [historySinceReset])
-  const validChartHistory = useMemo(() => chartHistory.filter((reading) => reading.validationStatus === 'VALID'), [chartHistory])
   const latestReading = validHistory.at(-1)
   const recentAverage = validHistory.length
     ? validHistory.slice(-5).reduce((sum, reading) => sum + number(reading.consumption), 0) / Math.min(5, validHistory.length)
     : null
   const forecast = selectedUnit?.forecast
 
-  const waterBillData = useMemo(() => {
-    const rows = chartHistory.map((reading) => ({
-      label: monthLabel(reading.periodStart),
-      actualWaterBill: reading.validationStatus === 'VALID' ? number(reading.waterCharge) : null,
-      estimatedWaterBill: null,
-      status: reading.validationStatus,
-    }))
-    if (forecast?.status === 'READY' && rows.length) {
-      rows.push({
-        label: `${monthLabel(forecast.forecastForMonth)} estimate`,
-        actualWaterBill: null,
-        estimatedWaterBill: number(forecast.estimatedWaterCharge),
-        status: 'FORECAST',
-      })
-    }
-    return rows
-  }, [chartHistory, forecast])
-
+  const { rows: waterBillData, historyMonths } = useMemo(() =>
+    buildUnitWaterAnalytics(history, forecast ? [forecast] : [], chartRange), [history, forecast, chartRange])
+  const resetMonth = monthKey(history[resetIndex]?.periodStart)
   const meterData = useMemo(() => {
-    const rows = validChartHistory.map((reading) => ({
-      label: monthLabel(reading.periodStart),
-      actual: number(reading.currentReading),
-      predicted: null,
-    }))
-    const latestMeterReading = rows.at(-1)?.actual
-    if (forecast?.status === 'READY' && Number.isFinite(latestMeterReading)) {
-      rows[rows.length - 1].predicted = latestMeterReading
-      rows.push({
-        label: `${monthLabel(forecast.forecastForMonth)} estimate`,
-        actual: null,
-        predicted: latestMeterReading + number(forecast.predictedConsumption),
-      })
-    }
-    return rows
-  }, [forecast, validChartHistory])
-  const meterDomain = useMemo(() => paddedDomain(meterData.flatMap((row) => [row.actual, row.predicted])), [meterData])
+    const rows = connectForecastLine(waterBillData, 'actualMeterReading', 'estimatedMeterReading', 'predicted')
+    return rows.map(row => {
+      const priorMeter = resetMonth && row.month < resetMonth
+      return { ...row, previousMeter: priorMeter ? row.actualMeterReading : null, actual: priorMeter ? null : row.actualMeterReading }
+    })
+  }, [waterBillData, resetMonth])
+  const meterDomain = useMemo(() => paddedDomain(meterData.flatMap(row => [row.actual, row.previousMeter, row.predicted])), [meterData])
+  const hasWaterBill = waterBillData.some(row => row.actualWaterBill !== null || row.estimatedWaterBill !== null)
+  const hasEstimatedBill = waterBillData.some(row => row.estimatedWaterBill !== null)
+  const hasMeterReading = meterData.some(row => row.actual !== null || row.previousMeter !== null)
+  const hasPriorMeter = meterData.some(row => row.previousMeter !== null)
+  const hasMeterForecast = meterData.some(row => row.estimatedMeterReading !== null)
 
   return (
     <DashboardLayout title="Resident dashboard" className="resident-shell resident-dashboard-shell">
@@ -190,69 +166,43 @@ export default function ResidentDashboard() {
                 <span className="resident-chart-control-icon"><Activity size={17} aria-hidden="true" /></span>
                 <div className="min-w-0">
                   <p className="text-sm font-black text-slate-800">Chart history</p>
-                  <p className={`mt-1 text-xs leading-5 text-slate-500 ${resetIndex < 0 ? 'hidden sm:block' : ''}`}>{resetIndex >= 0 ? `Meter reset: ${monthLabel(history[resetIndex].periodStart)}. Old readings are hidden by default.` : 'Choose how many recent months to show.'}</p>
+                  <p className="mt-1 text-xs leading-5 text-slate-500">{resetMonth ? `Meter reset in ${monthLabel(history[resetIndex].periodStart)}.` : 'This range applies to both water charts.'}</p>
                 </div>
               </div>
-              <label className="resident-chart-select-label">
-                <span className="sr-only sm:not-sr-only">Viewing</span>
-                <span className="relative block">
-                  <button type="button" aria-label="Choose chart history range" aria-expanded={chartRangeMenuOpen} onClick={() => setChartRangeMenuOpen((current) => !current)} className="resident-range-selector">
-                    <ListFilter size={15} aria-hidden="true" />
-                    <span className="min-w-0 flex-1 truncate text-left">{chartRange === 'RESET' ? (resetIndex >= 0 ? 'Since latest meter reset' : 'All available readings') : chartRange === 'ALL' ? 'All readings' : `Last ${chartRange} month${chartRange === '1' ? '' : 's'}`}</span>
-                    <ChevronDown size={15} className={`shrink-0 text-[#587064] transition ${chartRangeMenuOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
-                  </button>
-                  {chartRangeMenuOpen && (
-                    <div className="absolute right-0 top-[calc(100%+8px)] z-30 w-full min-w-[230px] rounded-xl border border-[#d7eadc] bg-white p-3 text-left shadow-xl">
-                      <div>
-                        <p style={{ fontWeight: 500 }} className="px-2 pb-1.5 text-[10px] capitalize tracking-[0.14em] text-[#668074]">Recommended</p>
-                        <button type="button" onClick={() => { setChartRange('RESET'); setChartRangeMenuOpen(false) }} style={{ fontWeight: 500 }} className={`w-full rounded-lg px-2.5 py-2 text-left text-xs transition ${chartRange === 'RESET' ? 'bg-[#2f8f5b] text-white' : 'text-[#466653] hover:bg-[#effaf2] hover:text-[#2f8f5b]'}`}>{resetIndex >= 0 ? 'Since latest meter reset' : 'All available readings'}</button>
-                      </div>
-                      <div className="mt-3">
-                        <p style={{ fontWeight: 500 }} className="px-2 pb-1.5 text-[10px] capitalize tracking-[0.14em] text-[#668074]">Recent</p>
-                        <div className="grid gap-1 sm:grid-cols-2">
-                          {['1', '2', '3', '6'].map((range) => <button key={range} type="button" onClick={() => { setChartRange(range); setChartRangeMenuOpen(false) }} style={{ fontWeight: 500 }} className={`rounded-lg px-2.5 py-2 text-left text-xs transition ${chartRange === range ? 'bg-[#2f8f5b] text-white' : 'text-[#466653] hover:bg-[#effaf2] hover:text-[#2f8f5b]'}`}>Last {range} month{range === '1' ? '' : 's'}</button>)}
-                        </div>
-                      </div>
-                      <div className="mt-3">
-                        <p style={{ fontWeight: 500 }} className="px-2 pb-1.5 text-[10px] capitalize tracking-[0.14em] text-[#668074]">Full history</p>
-                        <button type="button" onClick={() => { setChartRange('ALL'); setChartRangeMenuOpen(false) }} style={{ fontWeight: 500 }} className={`w-full rounded-lg px-2.5 py-2 text-left text-xs transition ${chartRange === 'ALL' ? 'bg-[#2f8f5b] text-white' : 'text-[#466653] hover:bg-[#effaf2] hover:text-[#2f8f5b]'}`}>All readings</button>
-                      </div>
-                    </div>
-                  )}
-                </span>
-              </label>
+              <MonthRangeSelect label="Water chart range" value={chartRange} onChange={setChartRange} historyMonths={historyMonths} />
             </div>
 
             {forecast && forecast.status !== 'READY' && <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">{forecast.reason}</p>}
 
             <div className="grid gap-3 sm:gap-6 xl:grid-cols-2">
               <ChartCard title="Monthly Water Bill" description="Actual water charges and the estimated charge for the next month.">
-                {waterBillData.length ? (
+                {hasWaterBill ? (
                   <ResponsiveContainer width="100%" height="100%">
                     <ComposedChart data={waterBillData} margin={{ top: 10, right: 8, left: 0, bottom: 10 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#dceee2" />
-                      <XAxis dataKey="label" angle={-25} textAnchor="end" height={70} tick={{ fontSize: 12 }} />
+                      <XAxis dataKey="label" angle={-25} textAnchor="end" height={70} interval="preserveStartEnd" minTickGap={16} tick={{ fontSize: 12 }} />
                       <YAxis width={62} tick={{ fontSize: 11 }} tickFormatter={(value) => `₱${Number(value).toLocaleString('en-PH')}`} />
                       <Tooltip formatter={(value) => [waterBillMoney(value)]} />
                       <Legend wrapperStyle={{ fontSize: 12 }} />
                       <Bar dataKey="actualWaterBill" name="Actual Water Bill" fill="#2563eb" radius={[5, 5, 0, 0]} maxBarSize={64} animationBegin={0} animationDuration={1000} animationEasing="ease-out" />
-                      {forecast?.status === 'READY' && <Bar dataKey="estimatedWaterBill" name="Estimated Water Bill" fill="#f59e0b" radius={[5, 5, 0, 0]} maxBarSize={64} animationBegin={120} animationDuration={1000} animationEasing="ease-out" />}
+                      {hasEstimatedBill && <Bar dataKey="estimatedWaterBill" name="Estimated Water Bill" fill="#f59e0b" radius={[5, 5, 0, 0]} maxBarSize={64} animationBegin={120} animationDuration={1000} animationEasing="ease-out" />}
                     </ComposedChart>
                   </ResponsiveContainer>
                 ) : <EmptyRow message="Water-bill history is not available yet." />}
               </ChartCard>
 
               <ChartCard title="Meter-reading forecast" description="Recorded monthly meter readings and the predicted next reading.">
-                {meterData.length ? (
+                {hasMeterReading ? (
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart data={meterData} margin={{ top: 10, right: 12, left: 0, bottom: 20 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#dceee2" />
-                      <XAxis dataKey="label" angle={-25} textAnchor="end" height={70} tick={{ fontSize: 12 }} />
+                      <XAxis dataKey="label" angle={-25} textAnchor="end" height={70} interval="preserveStartEnd" minTickGap={16} tick={{ fontSize: 12 }} />
                       <YAxis domain={meterDomain} tick={{ fontSize: 12 }} />
                       <Tooltip formatter={(value) => [Number(value).toFixed(3)]} />
                       <Legend wrapperStyle={{ fontSize: 12 }} />
                       <Line type="monotone" dataKey="actual" name="Monthly meter reading" stroke="#2563eb" strokeWidth={3} dot={{ r: 4, fill: '#ffffff', strokeWidth: 3 }} />
-                      {forecast?.status === 'READY' && <Line type="monotone" dataKey="predicted" name="Predicted reading" stroke="#f59e0b" strokeWidth={3} strokeDasharray="7 5" dot={{ r: 4, fill: '#ffffff', strokeWidth: 3 }} connectNulls />}
+                      {hasPriorMeter && <Line type="monotone" dataKey="previousMeter" name="Readings before reset" stroke="#64748b" strokeWidth={3} dot={{ r: 3 }} />}
+                      {hasMeterForecast && <Line type="monotone" dataKey="predicted" name="Predicted reading" stroke="#f59e0b" strokeWidth={3} strokeDasharray="7 5" dot={{ r: 4, fill: '#ffffff', strokeWidth: 3 }} />}
                     </LineChart>
                   </ResponsiveContainer>
                 ) : <EmptyRow message="Meter-reading history is not available yet." />}

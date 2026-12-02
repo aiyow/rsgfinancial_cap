@@ -180,17 +180,49 @@ export async function loadSoaLogo(logoId) {
   return sharp(Buffer.concat(chunks), { limitInputPixels: 20000000 }).resize({ width: 1200, withoutEnlargement: true }).png().toBuffer();
 }
 
-export async function renderSoaPdf(bill, reference, logo) {
+async function renderStatementPdf(bills, reference, logo, { title, footer }) {
+  if (!bills.length) throw new Error('SOA_PDF_REQUIRES_STATEMENTS');
   // Mirror the web viewer's 1040px layout, scaled to A4 landscape with 8mm margins.
   const margin = 8 * 72 / 25.4;
-  const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin, pdfVersion: '1.7',
-    info: { Title: 'Statement of account · ' + reference, Author: bill.soaTemplate.companyName, Subject: reference } });
-  doc.registerFont('Body', await readFile(font('Regular')));
-  doc.registerFont('Bold', await readFile(font('Bold')));
-  doc.registerFont('Serif', await readFile(new URL('../assets/fonts/NotoSerif-Bold.ttf', import.meta.url)));
-  const chunks = [], result = new Promise((resolve, reject) => {
-    doc.on('data', chunk => chunks.push(chunk)); doc.on('end', () => resolve(Buffer.concat(chunks))); doc.on('error', reject);
+  const [body, bold, serif] = await Promise.all([
+    readFile(font('Regular')), readFile(font('Bold')),
+    readFile(new URL('../assets/fonts/NotoSerif-Bold.ttf', import.meta.url)),
+  ]);
+  const doc = new PDFDocument({ autoFirstPage: false, size: 'A4', layout: 'landscape', margin, pdfVersion: '1.7',
+    info: { Title: title, Author: bills[0].soaTemplate.companyName, Subject: reference } });
+  doc.registerFont('Body', body);
+  doc.registerFont('Bold', bold);
+  doc.registerFont('Serif', serif);
+  const image = doc.openImage(logo);
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    doc.on('data', chunk => chunks.push(chunk));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+    try {
+      for (const bill of bills) {
+        doc.addPage();
+        drawSoaStatement(doc, bill, reference, image, margin, footer);
+      }
+      doc.end();
+    } catch (error) {
+      doc.destroy();
+      reject(error);
+    }
   });
+}
+
+export function renderSoaPdf(bill, reference, logo) {
+  return renderStatementPdf([bill], reference, logo, {
+    title: 'Statement of account · ' + reference, footer: 'Protected export ' + reference,
+  });
+}
+
+export function renderSoaBatchPdf(bills, reference, logo) {
+  return renderStatementPdf(bills, reference, logo, { title: 'Billing statements · ' + reference });
+}
+
+function drawSoaStatement(doc, bill, reference, logo, margin, footer) {
   const t = bill.soaTemplate, x = margin, w = doc.page.width - margin * 2, scale = w / 1040;
   const px = value => value * scale;
   const color = (v, fallback) => /^#[0-9a-f]{6}$/i.test(v || '') ? v : fallback;
@@ -317,9 +349,7 @@ export async function renderSoaPdf(bill, reference, logo) {
   row([t.preparedByTitle, t.checkedByTitle], [w / 2, w / 2], { minHeight: 32, paddingY: 8, size: 13, bold: true, align: 'center', lineHeight: 1.45, bg: secondary });
   for (const line of [t.noticeLine1, t.noticeLine2]) if (line) row([line], [w], { minHeight: 32, paddingY: 8, size: 13, bold: true, align: 'center', lineHeight: 1.45, bg: secondary });
   row([t.footerText], [w], { minHeight: 32, paddingY: 8, size: 12, bold: true, align: 'center', lineHeight: 1.45, characterSpacing: 4.2, bg: highlight });
-  text('Protected export ' + reference, x, doc.page.height - margin - px(10), w, { size: 7, align: 'right', fill: '#475569' });
-  doc.end();
-  return result;
+  if (footer) text(footer, x, doc.page.height - margin - px(10), w, { size: 7, align: 'right', fill: '#475569' });
 }
 
 // #endregion
@@ -452,6 +482,38 @@ export async function loadProtectedSoaSource(db, billId, residentId) {
 }
 
 // #endregion
+
+export async function loadForwardedSoaBatch(db, periodId) {
+  // Read statement snapshots, charges and logo from the same database view.
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const { rows } = await client.query(`${billSelect} WHERE b.billing_period_id=$1
+      AND p.period_type='LIVE_BILLING' AND p.status IN ('FORWARDED', 'CLOSED') ${groupBy} ORDER BY b.id`, [periodId]);
+    if (!rows.length) {
+      await client.query('COMMIT');
+      return null;
+    }
+    const { rows: charges } = await client.query(`SELECT id, unit_bill_id AS "billId", charge_type AS "chargeType",
+      quantity, rate_applied AS "rateApplied", ROUND(quantity*rate_applied,2) AS amount, description
+      FROM bill_charges WHERE unit_bill_id=ANY($1::bigint[]) ORDER BY id`, [rows.map(bill => bill.id)]);
+    const chargesByBill = new Map(rows.map(bill => [String(bill.id), []]));
+    for (const charge of charges) chargesByBill.get(String(charge.billId)).push(charge);
+    const logoId = (await client.query('SELECT logo_asset_public_id FROM soa_templates WHERE id=1')).rows[0]?.logo_asset_public_id || null;
+    await client.query('COMMIT');
+
+    const unitNumbers = new Intl.Collator('en-PH', { numeric: true, sensitivity: 'base' });
+    const bills = rows.sort((a, b) => unitNumbers.compare(a.unitNumber, b.unitNumber)).map(bill => ({
+      ...bill, charges: chargesByBill.get(String(bill.id)), soaTemplate: normalizeSoaTemplate(bill.soaTemplate),
+    }));
+    return { bills, logoId };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
 // #region Protected statement email requests and cooldowns
 

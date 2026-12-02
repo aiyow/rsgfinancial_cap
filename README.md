@@ -9,7 +9,7 @@ For a Windows-focused local installation walkthrough with step-by-step error sol
 - **Admin:** manage users, units, and resident assignments; review and publish SOAs; verify payments; review audit logs; manage recommendations; and retry or resend SOA emails.
 - **Collector:** create monthly billing periods; upload meter readings; generate and forward SOAs; manage the SOA template; import historical analytics data; review forecasts, payments, and recommendations.
 - **Resident:** view published SOAs for assigned units; upload payment receipts; review payment history; and view their unit's automatically generated prescriptive insights.
-- **Analytics:** five-month linear-regression forecasts, forecast accuracy, historical versus projected charts, reading-quality checks, and explainable recommendations for each unit.
+- **Water analytics** includes next-cycle Ridge forecasts, measured accuracy, historical versus projected charts, reading-quality checks, and unit recommendations. [Forecasting README and results](docs/forecasting/README.md)
 
 ## Two-step sign-in
 

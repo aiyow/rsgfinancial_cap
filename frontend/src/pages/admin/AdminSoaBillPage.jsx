@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Info } from 'lucide-react'
 import DashboardLayout from '../../components/DashboardLayout'
@@ -8,6 +8,7 @@ import PaymentInvoiceEditor from '../../components/PaymentInvoiceEditor'
 import InvoiceSectionButton from '../../components/InvoiceSectionButton'
 import useAuth from '../../hooks/useAuth'
 import { apiRequest } from '../../services/api'
+import OccupancyUnitPicker from './OccupancyUnitPicker'
 
 function emailSummaryMessage(summary) {
   if (!summary) return ''
@@ -27,9 +28,33 @@ function correctionFromBill(bill) {
 
 export default function AdminSoaBillPage({ readOnly = false }) {
   const { id } = useParams()
-  const location = useLocation()
+  const { search } = useLocation()
+  const searchParams = new URLSearchParams(search)
+  const openedFromBillingErrors = searchParams.get('from') === 'billing-errors'
+  const reportId = Number(searchParams.get('reportId'))
+  const unitRequest = useRef(null)
+  const loadBatchUnits = useCallback((periodId, token) => {
+    const cached = unitRequest.current
+    if (cached?.periodId === periodId && cached.token === token) return cached.promise
+
+    const promise = apiRequest(`/api/billing-periods/${periodId}/soa-units`, { token })
+    unitRequest.current = { periodId, token, promise }
+    return promise.catch(error => {
+      if (unitRequest.current?.promise === promise) unitRequest.current = null
+      throw error
+    })
+  }, [])
+  return (
+    <DashboardLayout title="Forwarded Statement of Account" description={readOnly ? 'View the Statement of Account.' : openedFromBillingErrors ? 'Review the reported SOA, make any permitted correction, then return to Billing Errors.' : 'Review, correct, or publish this forwarded SOA.'}>
+      <AdminSoaBillDetail key={id} id={id} readOnly={readOnly} loadBatchUnits={loadBatchUnits}
+        openedFromBillingErrors={openedFromBillingErrors} billingErrorReportId={reportId} />
+    </DashboardLayout>
+  )
+}
+
+function AdminSoaBillDetail({ id, readOnly, loadBatchUnits, openedFromBillingErrors, billingErrorReportId }) {
   const navigate = useNavigate()
-  const { token } = useAuth()
+  const { token, user } = useAuth()
   const [bill, setBill] = useState(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState({ error: '', message: '' })
@@ -39,6 +64,10 @@ export default function AdminSoaBillPage({ readOnly = false }) {
   const [correction, setCorrection] = useState(null)
   const [references, setReferences] = useState({ paymentNote: '' })
   const [publishConfirmationOpen, setPublishConfirmationOpen] = useState(false)
+  const [unitPicker, setUnitPicker] = useState({ units: null, error: false })
+  const [unitLoadAttempt, setUnitLoadAttempt] = useState(0)
+  const batchId = user?.role === 'ADMIN' && !openedFromBillingErrors && ['FORWARDED', 'CLOSED'].includes(bill?.status)
+    ? bill.billingPeriodId : null
 
   useEffect(() => {
     let active = true
@@ -53,6 +82,22 @@ export default function AdminSoaBillPage({ readOnly = false }) {
     load()
     return () => { active = false }
   }, [id, token])
+
+  useEffect(() => {
+    if (!batchId) return
+    let active = true
+    loadBatchUnits(batchId, token).then(({ units }) => {
+      if (active) setUnitPicker({ units, error: false })
+    }).catch(() => {
+      if (active) setUnitPicker({ units: null, error: true })
+    })
+    return () => { active = false }
+  }, [batchId, loadBatchUnits, token, unitLoadAttempt])
+
+  function switchUnit(billId) {
+    if (busy || String(billId) === id) return
+    navigate(`/admin/soa/bills/${billId}${readOnly ? '/view' : ''}`, { replace: true })
+  }
 
   async function publishBill(sendEmails) {
     if (!bill) return
@@ -148,8 +193,6 @@ export default function AdminSoaBillPage({ readOnly = false }) {
     await publishBill(sendEmails)
   }
 
-  const openedFromBillingErrors = new URLSearchParams(location.search).get('from') === 'billing-errors'
-  const billingErrorReportId = Number(new URLSearchParams(location.search).get('reportId'))
   const hasBillingErrorContext = openedFromBillingErrors && Number.isSafeInteger(billingErrorReportId) && billingErrorReportId > 0
   const correctionBlockedReason = bill && Number(bill.approvedAmount || 0) > 0
     ? 'This SOA has an approved payment, so billing amounts are protected. You can still add its invoice number or payment note below.'
@@ -159,8 +202,32 @@ export default function AdminSoaBillPage({ readOnly = false }) {
   const canCorrect = Boolean(!readOnly && bill && ['GENERATED', 'FORWARDED', 'CLOSED'].includes(bill.status) && (!correctionBlockedReason || hasBillingErrorContext))
 
   return (
-    <DashboardLayout title="Forwarded Statement of Account" description={readOnly ? 'View the Statement of Account.' : openedFromBillingErrors ? 'Review the reported SOA, make any permitted correction, then return to Billing Errors.' : 'Review, correct, or publish this forwarded SOA.'}>
-      <div className="print-hidden flex flex-wrap gap-3"><button type="button" onClick={() => navigate(-1)} className={actionButtonClass}>Go back</button><button type="button" onClick={() => window.print()} className={actionButtonClass}>Print / Save PDF</button>{!readOnly && bill && Number(bill.approvedAmount || 0) > 0 && <InvoiceSectionButton targetRef={invoiceRef} />}{!readOnly && bill && !bill.publishedAt && <button type="button" disabled={busy} onClick={() => setPublishConfirmationOpen(true)} className={actionButtonClass}>Publish this SOA</button>}{canCorrect && <button type="button" disabled={busy} onClick={openCorrection} className={actionButtonClass}>{openedFromBillingErrors ? 'Correct reported SOA' : 'Correct SOA'}</button>}{!readOnly && bill && Number(bill.emailDelivery?.failed || 0) > 0 && <button type="button" disabled={busy} onClick={retryEmails} className={actionButtonClass}>Retry failed email{Number(bill.emailDelivery.failed) === 1 ? '' : 's'}</button>}{!readOnly && bill && (Number(bill.emailDelivery?.sent || 0) + Number(bill.emailDelivery?.failed || 0)) > 0 && <button type="button" disabled={busy} onClick={resendEmails} className={actionButtonClass}>Resend SOA email</button>}</div>
+    <>
+      <div className="print-hidden flex flex-wrap items-end justify-between gap-4">
+        <div className="flex flex-wrap gap-3">
+          <button type="button" onClick={() => navigate(-1)} className={actionButtonClass}>Go back</button>
+          <button type="button" onClick={() => window.print()} className={actionButtonClass}>Print / Save PDF</button>
+          {!readOnly && bill && Number(bill.approvedAmount || 0) > 0 && <InvoiceSectionButton targetRef={invoiceRef} />}
+          {!readOnly && bill && !bill.publishedAt && <button type="button" disabled={busy} onClick={() => setPublishConfirmationOpen(true)} className={actionButtonClass}>Publish this SOA</button>}
+          {canCorrect && <button type="button" disabled={busy} onClick={openCorrection} className={actionButtonClass}>{openedFromBillingErrors ? 'Correct reported SOA' : 'Correct SOA'}</button>}
+          {!readOnly && bill && Number(bill.emailDelivery?.failed || 0) > 0 && <button type="button" disabled={busy} onClick={retryEmails} className={actionButtonClass}>Retry failed email{Number(bill.emailDelivery.failed) === 1 ? '' : 's'}</button>}
+          {!readOnly && bill && (Number(bill.emailDelivery?.sent || 0) + Number(bill.emailDelivery?.failed || 0)) > 0 && <button type="button" disabled={busy} onClick={resendEmails} className={actionButtonClass}>Resend SOA email</button>}
+        </div>
+        {batchId && <div className="ml-auto w-full sm:w-64">
+          {unitPicker.error ? (
+            <div className="flex items-center justify-end gap-2 text-sm">
+              <p role="status" className="text-slate-600">Couldn’t load units.</p>
+              <button type="button" className={actionButtonClass} onClick={() => {
+                setUnitPicker({ units: null, error: false })
+                setUnitLoadAttempt(value => value + 1)
+              }}>Retry</button>
+            </div>
+          ) : (
+            <OccupancyUnitPicker label="Search unit" units={unitPicker.units} selectedUnit={bill}
+              onSelect={switchUnit} disabled={busy || editing || publishConfirmationOpen || !unitPicker.units} />
+          )}
+        </div>}
+      </div>
       <NoticeToast key={notice.error || notice.message || 'empty'} error={notice.error} message={notice.message} />
       {!bill && !notice.error && <p className="text-sm text-slate-500">Loading statement...</p>}
       {openedFromBillingErrors && correctionBlockedReason && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{hasBillingErrorContext ? 'This SOA has payment activity. Because it was opened from an active Billing Error report, you may correct all SOA details. The system will preserve the payment record and recalculate its applications and remaining balance.' : correctionBlockedReason}</p>}
@@ -169,7 +236,7 @@ export default function AdminSoaBillPage({ readOnly = false }) {
       {!readOnly && !openedFromBillingErrors && bill && Number(bill.approvedAmount || 0) > 0 && <details className="print-hidden rounded-xl border border-emerald-100 bg-white p-4"><summary className="min-h-11 cursor-pointer py-2 text-sm font-bold text-emerald-800">Payment note (optional)</summary><form onSubmit={saveReferences} className="mt-3 grid gap-3"><label className="text-xs font-bold">Payment note<textarea maxLength={1000} value={references.paymentNote} onChange={(event) => setReferences((current) => ({ ...current, paymentNote: event.target.value }))} className={`${inputClass} min-h-20`} /></label><button disabled={busy} className="w-fit rounded-lg bg-emerald-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">Save payment note</button></form></details>}
       {!readOnly && editing && correction && <CorrectionModal busy={busy} correction={correction} inputClass={inputClass} onCancel={closeCorrection} onSave={saveCorrection} onUpdateCorrection={updateCorrection} onUpdateCharge={updateCharge} />}
       {!readOnly && publishConfirmationOpen && bill && <PublishConfirmationModal busy={busy} bill={bill} onCancel={() => setPublishConfirmationOpen(false)} onPublishOnly={() => confirmPublish(false)} onPublishAndSend={() => confirmPublish(true)} />}
-    </DashboardLayout>
+    </>
   )
 }
 

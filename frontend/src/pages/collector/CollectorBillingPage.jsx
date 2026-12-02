@@ -5,9 +5,9 @@ import DashboardLayout, { EmptyRow, Panel } from '../../components/DashboardLayo
 import NoticeToast from '../../components/NoticeToast'
 import useAuth from '../../hooks/useAuth'
 import { apiRequest } from '../../services/api'
-import { billingPeriodDateBounds, billingPeriodErrors } from '../../utils/billingPeriodPolicy'
+import { addCalendarMonths, billingPeriodDateBounds, billingPeriodErrors, isBillingDate } from '../../utils/billingPeriodPolicy'
 
-const blankPeriod = { periodStart: '', periodEnd: '', dueDate: '', waterRatePerCubicM: 23, associationDuesRatePerSqm: 134.07, latePenaltyPercent: 0 }
+const blankPeriod = { periodStart: '', periodEnd: '', dueDate: '', waterRatePerCubicM: 23, associationDuesRatePerSqm: 134.07, latePenaltyPercent: 2 }
 const inputClass = 'mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal'
 const primaryClass = 'rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white disabled:cursor-not-allowed disabled:bg-slate-300'
 const unitNumberCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
@@ -20,13 +20,28 @@ function money(value) {
   return `PHP ${Number(value || 0).toFixed(2)}`
 }
 
+function newPeriodDefaults(periods, latestHistoryMonth) {
+  const afterHistory = addCalendarMonths(`${latestHistoryMonth}-05`, 1)
+  const latestBatchEnd = periods.reduce((latest, period) => {
+    const date = String(period.periodEnd).slice(0, 10)
+    return isBillingDate(date) && date > latest ? date : latest
+  }, '')
+  const endMonthFifth = latestBatchEnd && `${latestBatchEnd.slice(0, 7)}-05`
+  const afterLiveBatch = latestBatchEnd > endMonthFifth ? addCalendarMonths(endMonthFifth, 1) : endMonthFifth
+  const periodStart = afterHistory > afterLiveBatch ? afterHistory : afterLiveBatch
+  const periodEnd = addCalendarMonths(periodStart, 1)
+  if (!periodEnd) return blankPeriod
+  return { ...blankPeriod, periodStart, periodEnd, dueDate: `${periodEnd.slice(0, 7)}-19` }
+}
+
 export default function CollectorBillingPage() {
   const { token } = useAuth()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const [periods, setPeriods] = useState([])
+  const [latestHistoryMonth, setLatestHistoryMonth] = useState(null)
   const [selectedId, setSelectedId] = useState('')
-  const [periodForm, setPeriodForm] = useState(blankPeriod)
+  const [periodEdits, setPeriodEdits] = useState({})
   const [showPeriodErrors, setShowPeriodErrors] = useState(false)
   const [periodServerErrors, setPeriodServerErrors] = useState({})
   const [editingPeriodId, setEditingPeriodId] = useState(null)
@@ -40,11 +55,12 @@ export default function CollectorBillingPage() {
   const [generateConfirmOpen, setGenerateConfirmOpen] = useState(false)
   const selectedPeriod = useMemo(() => periods.find((period) => String(period.id) === String(selectedId)), [periods, selectedId])
   const sortedPreviewRows = useMemo(() => [...(preview?.rows || [])].sort((left, right) => unitNumberCollator.compare(String(left.unitNumber), String(right.unitNumber))), [preview])
+  const periodForm = { ...newPeriodDefaults(periods, latestHistoryMonth), ...periodEdits }
   const periodErrors = { ...(showPeriodErrors ? billingPeriodErrors(periodForm) : {}), ...periodServerErrors }
   const periodDateBounds = billingPeriodDateBounds(periodForm)
 
   function updatePeriodField(field, value) {
-    setPeriodForm(current => ({ ...current, [field]: value }))
+    setPeriodEdits(current => ({ ...current, [field]: value }))
     setPeriodServerErrors({})
   }
 
@@ -61,7 +77,7 @@ export default function CollectorBillingPage() {
   const loadPeriods = useCallback(async () => {
     const data = await apiRequest('/api/billing-periods', { token })
     setPeriods(data.periods)
-    return data.periods
+    setLatestHistoryMonth(data.latestHistoryMonth)
   }, [token])
 
   useEffect(() => {
@@ -70,11 +86,12 @@ export default function CollectorBillingPage() {
       .then((data) => {
         if (!active) return
         setPeriods(data.periods)
+        setLatestHistoryMonth(data.latestHistoryMonth)
         const requested = data.periods.find((period) => String(period.id) === searchParams.get('periodId') && period.status === 'DRAFT')
         if (requested) {
           setSelectedId(String(requested.id))
           setEditingPeriodId(requested.id)
-          setPeriodForm({
+          setPeriodEdits({
             periodStart: String(requested.periodStart).slice(0, 10), periodEnd: String(requested.periodEnd).slice(0, 10),
             dueDate: String(requested.dueDate).slice(0, 10), waterRatePerCubicM: Number(requested.waterRatePerCubicM),
             associationDuesRatePerSqm: Number(requested.associationDuesRatePerSqm),
@@ -101,7 +118,7 @@ export default function CollectorBillingPage() {
 
   function cancelPeriodEdit() {
     setEditingPeriodId(null)
-    setPeriodForm(blankPeriod)
+    setPeriodEdits({})
     setShowPeriodErrors(false)
     setPeriodServerErrors({})
   }
@@ -184,7 +201,7 @@ export default function CollectorBillingPage() {
     <DashboardLayout title="Monthly billing" description="Create a draft period, validate the Billing Associate workbook, and generate unit bills.">
       <NoticeToast key={notice.error || notice.message || 'empty'} error={notice.error} message={notice.message} />
 
-      <Panel accent="blue" title={editingPeriodId ? '1. Edit draft billing period' : 'Create billing period'} description="The workbook has no dates, so enter the coverage and due date here.">
+      <Panel accent="blue" title={editingPeriodId ? '1. Edit draft billing period' : 'Create billing period'} description={editingPeriodId ? 'Update the saved dates, rates, or late penalty for this draft.' : 'Review the cycle dates, due date, and late penalty before creating the draft.'}>
         <form noValidate onSubmit={savePeriod} aria-label="Billing period settings" className="grid gap-3 rounded-xl bg-slate-50 p-4 md:grid-cols-3 xl:grid-cols-[repeat(6,minmax(0,1fr))_auto]">
           <Field label="Period start" error={periodErrors.periodStart} errorId="periodStart-error"><input required type="date" max="9999-12-31" value={periodForm.periodStart} {...periodInputProps('periodStart')} className={inputClass} /></Field>
           <Field label="Period end" error={periodErrors.periodEnd} errorId="periodEnd-error"><input required type="date" min={periodDateBounds.periodEndMin || undefined} max={periodDateBounds.periodEndMax || '9999-12-31'} value={periodForm.periodEnd} {...periodInputProps('periodEnd')} className={inputClass} /></Field>

@@ -24,6 +24,9 @@ test('dashboard counts enabled resident accounts independently of assignments an
       CREATE TEMP TABLE payment_ledger_policy(id INTEGER,version INTEGER) ON COMMIT DROP;
       INSERT INTO payment_ledger_policy VALUES(1,2);
       CREATE TEMP TABLE billing_periods(id BIGINT,period_start DATE,period_type TEXT,status TEXT) ON COMMIT DROP;
+      INSERT INTO billing_periods SELECT n, (DATE '2024-01-01' + n * INTERVAL '1 month')::date, 'LIVE_BILLING', 'CLOSED'
+        FROM generate_series(0, 25) n;
+      INSERT INTO billing_periods VALUES (26,'2026-03-01','LIVE_BILLING','DRAFT'),(27,'2026-04-01','HISTORICAL_ANALYTICS','CLOSED');
       CREATE TEMP TABLE unit_bills(id BIGINT,unit_id BIGINT,billing_period_id BIGINT,due_date_snapshot DATE,late_penalty_amount NUMERIC,late_penalty_percent_snapshot NUMERIC) ON COMMIT DROP;
       CREATE TEMP TABLE bill_charges(unit_bill_id BIGINT,charge_type TEXT,quantity NUMERIC,rate_applied NUMERIC) ON COMMIT DROP;
       CREATE TEMP TABLE payment_applications(unit_bill_id BIGINT,charge_allocation_id BIGINT,amount_applied NUMERIC,component TEXT) ON COMMIT DROP;
@@ -58,7 +61,9 @@ test('dashboard counts enabled resident accounts independently of assignments an
       assert.equal(data.metrics.activeResidentAccounts, 3, 'Multi-unit owners count once, unassigned accounts count, staff and inactive accounts do not');
       assert.equal(data.metrics.occupiedUnits, 1);
       assert.equal(data.metrics.vacantUnits, 2);
-      assert.ok(Array.isArray(data.monthly));
+      assert.equal(data.monthly.length, 26);
+      assert.equal(data.monthly[0].month, '2024-01-01');
+      assert.equal(data.monthly.at(-1).month, '2026-02-01');
       assert.ok(Array.isArray(data.billStatus));
     }
     await query('DELETE FROM unit_assignments');

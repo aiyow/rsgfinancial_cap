@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { fitMeterRidgeModel, predictRidge, selectMeterRidgeModels } from './ridgeForecast.js';
-import { forecastCandidateSets, forecastFeatureRegistry } from './forecastFeatureRegistry.js';
+import { evaluationOnlyCandidates, forecastCandidateSets, forecastFeatureRegistry } from './forecastFeatureRegistry.js';
 
 const alphaGrid = [0.1, 0.3, 1, 3, 10, 30];
 const enoughFolds = 4;
@@ -50,9 +50,21 @@ function tuneAlpha(rows, fields) {
 
 function fitSpec(rows, spec) {
   if (!spec || spec.id === 'existing') return selectMeterRidgeModels(rows).models;
-  const model = fitMeterRidgeModel(rows, spec.fields, false, spec.alpha);
+  const model = fitCandidate(rows, spec.id, spec.fields, spec.alpha);
   return model ? [model] : [];
 }
+
+// Match the offline log-scale candidate, including its preselected Ridge penalty.
+function fitCandidate(rows, id, fields, alpha) {
+  if (id !== 'log_recent_patterns') return fitMeterRidgeModel(rows, fields, false, alpha);
+  const transformed = rows.filter(row => fields.every(field => Number.isFinite(row[field]) && row[field] >= 0))
+    .map(row => ({ actual: Math.log1p(row.actual),
+      ...Object.fromEntries(fields.map(field => [field, Math.log1p(row[field])])) }));
+  const model = fitMeterRidgeModel(transformed, fields, false, alpha);
+  return model && { ...model, logScale: true };
+}
+
+const candidateAlpha = (rows, id, fields) => id === 'log_recent_patterns' ? 10 : tuneAlpha(rows, fields);
 
 const versionOf = (id, fields, alpha) =>
   id + '-' + createHash('sha256').update(JSON.stringify({ fields, alpha })).digest('hex').slice(0, 10);
@@ -81,6 +93,7 @@ export function evaluateForecastPolicy(examples, legacyModels, incumbent, { lock
     coverage: scoredCount ? 1 : 0, trainingCoverage: null, metrics: errors(existingPairs, 'existing'), active: activeId === 'existing' });
 
   for (const [id, fields] of Object.entries(forecastCandidateSets)) {
+    const evaluationOnly = evaluationOnlyCandidates.includes(id);
     const usable = examples.filter(row => haveFields(row, fields)).length;
     const trainingCoverage = examples.length ? usable / examples.length : 0;
     const pairs = [];
@@ -88,7 +101,7 @@ export function evaluateForecastPolicy(examples, legacyModels, incumbent, { lock
     for (const { train, testing } of folds) {
       const matched = testing.filter(row => haveFields(row, fields));
       if (!matched.length || !train.length) continue;
-      const model = fitMeterRidgeModel(train, fields, false, tuneAlpha(train, fields));
+      const model = fitCandidate(train, id, fields, candidateAlpha(train, id, fields));
       if (!model) continue;
       cycles++;
       for (const row of matched) pairs.push({ ...row, candidate: predictRidge(row, [model]) });
@@ -101,16 +114,16 @@ export function evaluateForecastPolicy(examples, legacyModels, incumbent, { lock
     const eligible = cycles >= enoughFolds && trainingCoverage >= coverage && matchedCoverage >= coverage;
     const row = { id, fields, trainingCoverage, coverage: matchedCoverage, pairs: pairs.length, cycles, metrics, reference,
       benchmarks: { lastMonth: errors(pairs, 'lag_1'), threeMonthAverage: errors(pairs, 'mean_3') },
-      eligible, improvement,
+      eligible, improvement, ...(evaluationOnly ? { evaluationOnly } : {}),
     };
-    if (!locked && id !== activeId && eligible && improvement !== null && improvement >= margin &&
+    if (!locked && !evaluationOnly && id !== activeId && eligible && improvement !== null && improvement >= margin &&
         (!winner || improvement > winner.improvement)) winner = row;
     comparisons.push(row);
   }
   const spec = winner
-    ? { id: winner.id, fields: winner.fields, alpha: tuneAlpha(examples, winner.fields) }
+    ? { id: winner.id, fields: winner.fields, alpha: candidateAlpha(examples, winner.id, winner.fields) }
     : incumbent?.id !== 'existing' ? incumbent : null;
-  const activeModel = spec && !locked ? fitMeterRidgeModel(examples, spec.fields, false, spec.alpha) : null;
+  const activeModel = spec && !locked ? fitCandidate(examples, spec.id, spec.fields, spec.alpha) : null;
   const usableActive = activeModel ? spec : null;
   const effectiveId = locked ? 'approved_artifact' : usableActive?.id ?? 'existing';
   const active = usableActive

@@ -11,8 +11,7 @@ import ForgotPassword from './pages/ForgotPassword'
 import ResetPassword from './pages/ResetPassword'
 import AdminDashboard from './pages/admin/AdminDashboard'
 import AdminUnitsPage from './pages/admin/AdminUnitsPage'
-import OccupancyHistoryPage from './pages/admin/OccupancyHistoryPage'
-import WaterHistoryImportPage from './pages/admin/WaterHistoryImportPage'
+import WaterForecastDataPage, { WaterForecastDataRedirect } from './pages/shared/WaterForecastDataPage'
 import AdminUnitsViewPage from './pages/admin/AdminUnitsViewPage'
 import AdminUsersPage from './pages/admin/AdminUsersPage'
 import RegistrationRequestsPage from './pages/admin/RegistrationRequestsPage'
@@ -78,6 +77,7 @@ export default function App() {
       <Route path="/admin/payments" element={<ProtectedRoute allowedRole="ADMIN"><AdminPaymentsPage /></ProtectedRoute>} />
       <Route path="/admin/payments/:id" element={<ProtectedRoute allowedRole="ADMIN"><AdminPaymentPage /></ProtectedRoute>} />
       <Route path="/admin/analytics" element={<ProtectedRoute allowedRole="ADMIN"><AnalyticsPage /></ProtectedRoute>} />
+      <Route path="/admin/forecast-data" element={<ProtectedRoute allowedRole="ADMIN"><WaterForecastDataPage /></ProtectedRoute>} />
       <Route path="/admin/soa-template" element={<ProtectedRoute allowedRole="ADMIN"><CollectorSoaTemplatePage /></ProtectedRoute>} />
       <Route path="/admin/reports" element={<ProtectedRoute allowedRole="ADMIN"><FinancialReportsPage /></ProtectedRoute>} />
       <Route path="/admin/billing-errors" element={<ProtectedRoute allowedRole="ADMIN"><BillingErrorsPage /></ProtectedRoute>} />
@@ -85,8 +85,9 @@ export default function App() {
       <Route path="/super-admin" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><OperationalDashboard role="SUPER_ADMIN" /></ProtectedRoute>} />
       <Route path="/super-admin/users" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><AdminUsersPage /></ProtectedRoute>} />
       <Route path="/super-admin/units" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><AdminUnitsPage /></ProtectedRoute>} />
-      <Route path="/super-admin/occupancy-history" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><OccupancyHistoryPage /></ProtectedRoute>} />
-      <Route path="/super-admin/history-import" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><WaterHistoryImportPage /></ProtectedRoute>} />
+      <Route path="/super-admin/forecast-data" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><WaterForecastDataPage /></ProtectedRoute>} />
+      <Route path="/super-admin/occupancy-history" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><WaterForecastDataRedirect view="occupancy" /></ProtectedRoute>} />
+      <Route path="/super-admin/history-import" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><WaterForecastDataRedirect view="uploads" /></ProtectedRoute>} />
       <Route path="/super-admin/bills/:id" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><AdminSoaBillPage readOnly /></ProtectedRoute>} />
       <Route path="/super-admin/activity-log" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><AdminAuditLogsPage /></ProtectedRoute>} />
       <Route path="/super-admin/analytics" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><AnalyticsPage /></ProtectedRoute>} />
@@ -95,7 +96,7 @@ export default function App() {
       {/* COLLECTOR ROUTES */}
       <Route path="/collector" element={<ProtectedRoute allowedRole="COLLECTOR"><CollectorDashboard /></ProtectedRoute>} />
       <Route path="/collector/billing" element={<ProtectedRoute allowedRole="COLLECTOR"><CollectorBillingPage /></ProtectedRoute>} />
-      <Route path="/collector/history-import" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><Navigate to="/super-admin/history-import" replace /></ProtectedRoute>} />
+      <Route path="/collector/history-import" element={<ProtectedRoute allowedRole="SUPER_ADMIN"><WaterForecastDataRedirect view="uploads" /></ProtectedRoute>} />
       <Route path="/collector/bills" element={<ProtectedRoute allowedRole="COLLECTOR"><CollectorBillsPage /></ProtectedRoute>} />
       <Route path="/collector/bills/batches/:periodId" element={<ProtectedRoute allowedRole="COLLECTOR"><CollectorBillBatchPage /></ProtectedRoute>} />
       <Route path="/collector/bills/:id" element={<ProtectedRoute allowedRole="COLLECTOR"><CollectorBillPage /></ProtectedRoute>} />

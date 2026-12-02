@@ -51,7 +51,7 @@ router.post("/refresh-forecasts", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"
   } catch (error) { return next(error); }
 });
 
-router.post('/factor-comparison/evaluate', allowRoles('SUPER_ADMIN', 'ADMIN'), async (req, res, next) => {
+router.post('/factor-comparison/evaluate', allowRoles('SUPER_ADMIN'), async (req, res, next) => {
   try {
     const result = await reevaluateLatestForecast(pool, req.user.id);
     if (!result) return res.status(400).json({ message: 'There is no eligible source month to evaluate.' });
@@ -124,6 +124,7 @@ router.get("/resident", allowRoles("RESIDENT"), async (req, res, next) => {
 
 router.get("/overview", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), async (req, res, next) => {
   try {
+    const canViewForecastQuality = req.user.role === 'SUPER_ADMIN';
     const evaluationMonthResult = await pool.query(
       `SELECT MAX(f.forecast_for_month) AS "evaluationMonth"
        FROM billing_forecasts f
@@ -170,11 +171,13 @@ router.get("/overview", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), async (
     const zeroConsumptionExcludedIds = new Set(latestEvaluation?.zeroConsumptionExcludedUnits.map((unit) => String(unit.unitId)));
     let diagnostics = allDiagnostics.filter((row) => String(row.forecastForMonth).slice(0, 10) === evaluationMonth)
       .map((row) => ({ ...row, excludedForZeroConsumption: zeroConsumptionExcludedIds.has(String(row.unitId)) }));
-    const adminView = ['SUPER_ADMIN', 'ADMIN'].includes(req.user.role);
-    const firstReading = evaluationReadings.rows.reduce((first, row) =>
-      !first || row.periodStart < first ? row.periodStart : first, null);
-    const monitoring = adminView ? await readForecastMonitoring(pool, forecastOccupancyBaseline(firstReading)) : null;
-    if (monitoring) {
+    let monitoring = null;
+    if (canViewForecastQuality) {
+      const firstReading = evaluationReadings.rows.reduce((first, row) =>
+        !first || row.periodStart < first ? row.periodStart : first, null);
+      monitoring = await readForecastMonitoring(pool, forecastOccupancyBaseline(firstReading));
+    }
+    if (canViewForecastQuality || req.user.role === 'ADMIN') {
       const details = await readForecastDetails(pool, diagnostics.map(row => row.forecastId).filter(Boolean));
       diagnostics = diagnostics.map(row => ({ ...row, details: details.get(String(row.forecastId)) ?? null }));
     }
@@ -268,9 +271,12 @@ router.get("/overview", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), async (
     }
     return res.json({
       evaluationMonth,
-      metrics: latestEvaluation?.metrics || { ...calculateAccuracy([]), excludedCount: 0 },
-      evaluationHistory,
-      evaluationType: "RETROSPECTIVE",
+      ...(canViewForecastQuality ? {
+        metrics: latestEvaluation?.metrics || { ...calculateAccuracy([]), excludedCount: 0 },
+        evaluationHistory,
+        evaluationType: "RETROSPECTIVE",
+        ...(monitoring ? { factorMonitoring: monitoring } : {}),
+      } : {}),
       latestForecast: {
         ...latestForecast,
         localPreview,
@@ -278,7 +284,6 @@ router.get("/overview", allowRoles("SUPER_ADMIN", "ADMIN", "COLLECTOR"), async (
       },
       chartSeries: [...chartRows.values()].sort((a, b) => a.month.localeCompare(b.month)),
       diagnostics,
-      ...(monitoring ? { factorMonitoring: monitoring } : {}),
       flaggedReadings: flaggedResult.rows,
       ...(['SUPER_ADMIN', 'ADMIN'].includes(req.user.role) ? { adminWaterGuidance: await loadAdminWaterGuidance(pool, evaluationReadings.rows) } : {}),
     });

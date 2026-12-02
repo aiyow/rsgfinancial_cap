@@ -6,6 +6,7 @@ import { analyticsPeriodCondition, buildRidgeFeatures, buildRidgeForecast, fitMe
 import { loadRidgeArtifact, ridgeCycleMonthLabel, ridgeObservedPeriodCondition,
   RIDGE_HISTORY_START } from '../services/ridgeForecast.js';
 import { loadOccupancyHistory } from '../services/occupancyHistory.js';
+import { loadCycleInputContext } from '../services/forecastCalendar.js';
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   out: { type: 'string' },
@@ -14,7 +15,7 @@ const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   areas: { type: 'string' },
 } });
 
-function buildRows(readings, areas, cycleMonthLabel, occupancyByUnit) {
+function buildRows(readings, areas, cycleMonthLabel, occupancyByUnit, cycleInputs) {
   const byUnit = new Map();
   for (const row of readings) {
     const id = String(row.unitId);
@@ -37,7 +38,7 @@ function buildRows(readings, areas, cycleMonthLabel, occupancyByUnit) {
     const previous = history.slice(0, i);
     const occupancyHistory = occupancyByUnit.get(unitId);
     const ridge = buildRidgeFeatures(previous, { unitId, sourceMonth, area: areas[unitId], minWindow: 3,
-      cycleMonthLabel, occupancyHistory });
+      cycleMonthLabel, occupancyHistory, cycleInputs });
     const options = { unitId, sourceMonth, waterRate: source.waterRate, occupancyHistory };
     if (!artifacts.has(sourceMonth)) {
       artifacts.set(sourceMonth, fitMeterRidgeArtifact(byUnit, { sourceMonth, areas, cycleMonthLabel, occupancyByUnit }));
@@ -81,8 +82,11 @@ async function main() {
     .map(row => String(row.periodStart).slice(0, 7) + '-01'))]
     .filter(month => month >= RIDGE_HISTORY_START).sort();
   const cycleMonthLabel = ridgeCycleMonthLabel();
-  const occupancyByUnit = cycleMonthLabel ? await loadOccupancyHistory(pool) : new Map();
-  const usableRows = buildRows(rows, areas, cycleMonthLabel, occupancyByUnit);
+  const [occupancyByUnit, cycleInputs] = await Promise.all([
+    cycleMonthLabel ? loadOccupancyHistory(pool) : new Map(),
+    loadCycleInputContext(pool, cycleMonthLabel),
+  ]);
+  const usableRows = buildRows(rows, areas, cycleMonthLabel, occupancyByUnit, cycleInputs);
   const excludedMonths = (values.exclude ?? []).map(month => month + '-01');
   writeFileSync(values.out, JSON.stringify({
     schemaVersion: 2, observedMonths, verifiedAreas: areas, excludedMonths, cycleMonthLabel, rows: usableRows,

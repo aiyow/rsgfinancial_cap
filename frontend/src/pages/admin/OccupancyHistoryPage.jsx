@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { ClipboardList, History, Plus, Upload } from 'lucide-react'
+import { ClipboardList, History, Plus } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
-import DashboardLayout, { EmptyRow, Panel } from '../../components/DashboardLayout'
+import { EmptyRow, Panel } from '../../components/DashboardLayout'
 import useAuth from '../../hooks/useAuth'
 import { apiRequest } from '../../services/api'
 import { formatOccupancyDate, occupancyHeadcount, occupancyStatusLabels, occupancyTypeLabels } from '../../utils/occupancyHistory'
 import OccupancyBaselineTools from './OccupancyBaselineTools'
 import OccupancyHistoryTable, { OccupancyStatus } from './OccupancyHistoryTable'
+import OccupancyUnitPicker from './OccupancyUnitPicker'
+import OccupancyWaterEstimates from './OccupancyWaterEstimates'
 
 const historyUrl = '/api/occupancy-history'
 const inputClass = 'w-full min-w-0 rounded-xl border border-[var(--border)] bg-white px-3 py-2.5 text-sm text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-emerald-600 disabled:bg-slate-100'
@@ -16,7 +18,6 @@ const secondaryClass = 'inline-flex min-h-10 items-center justify-center gap-1 r
 const tabs = [
   { key: 'record', label: 'Record Change', icon: ClipboardList },
   { key: 'history', label: 'History', icon: History },
-  { key: 'baselines', label: 'Baselines', icon: Upload },
 ]
 const dayFormatter = new Intl.DateTimeFormat('en', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Manila' })
 
@@ -33,11 +34,13 @@ const blankForm = (unitId = '', effectiveDate = manilaToday()) => ({
 export default function OccupancyHistoryPage() {
   const { token } = useAuth()
   const [params, setParams] = useSearchParams()
-  const tab = tabs.find(item => item.key === params.get('tab'))?.key ?? 'record'
+  const requestedTab = params.get('tab')
+  const tab = ['baselines', 'sample'].includes(requestedTab) ? 'history'
+    : tabs.find(item => item.key === requestedTab)?.key ?? 'record'
   const unitId = params.get('unit') ?? ''
   const [units, setUnits] = useState(null)
   const [data, setData] = useState(null)
-  const [unitSearch, setUnitSearch] = useState('')
+  const [historyView, setHistoryView] = useState(null)
   const [draft, setDraft] = useState(blankForm)
   const [unitsError, setUnitsError] = useState('')
   const [historyError, setHistoryError] = useState('')
@@ -78,13 +81,13 @@ export default function OccupancyHistoryPage() {
   }, [tab, editing, unit])
 
   const today = data?.today ?? manilaToday()
+  const showingEstimates = (historyView ?? (requestedTab === 'sample' || (requestedTab !== 'baselines' && data?.activity?.length === 0)
+    ? 'estimates' : 'recorded')) === 'estimates'
   const current = data?.current?.[unitId]
   const unitEntries = data?.history.filter(entry => String(entry.unitId) === unitId) ?? []
   const scheduled = unitEntries.filter(entry => entry.effectiveDate > today).sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate))
   const duplicate = unitEntries.find(entry => entry.effectiveDate === form.effectiveDate)
   const dateBeforeFirstImport = data?.earliestImportedMonth && form.effectiveDate && form.effectiveDate < data.earliestImportedMonth
-  const matchingUnits = units?.filter(item => String(item.unitNumber).toLowerCase().includes(unitSearch.trim().toLowerCase()))
-  const availableUnits = unit && !matchingUnits.includes(unit) ? [unit, ...matchingUnits] : matchingUnits ?? []
   let missing = null
   if (data && units) {
     const baseline = new Map()
@@ -118,15 +121,22 @@ export default function OccupancyHistoryPage() {
     document.getElementById('occupancy-tab-' + tabs[index].key)?.focus()
   }
 
+  function openUnitForm(id) {
+    const next = new URLSearchParams(params)
+    next.delete('tab')
+    if (id) next.set('unit', id)
+    else next.delete('unit')
+    setParams(next)
+  }
+
   function selectUnit(id) {
     setFeedback(null)
     setDraft(blankForm(id))
-    setParams(id ? { unit: id } : {})
+    openUnitForm(id)
   }
 
   function editEntry(entry) {
     setFeedback(null)
-    setUnitSearch('')
     setDraft({
       unitId: String(entry.unitId), effectiveDate: entry.effectiveDate, status: entry.status,
       residentCount: entry.residentCount === null ? '' : String(entry.residentCount),
@@ -134,15 +144,14 @@ export default function OccupancyHistoryPage() {
       occupancyType: entry.occupancyType ?? '', note: entry.note ?? '', isMoveIn: entry.isMoveIn ?? false,
       revisionId: String(entry.revisionId),
     })
-    setParams({ unit: String(entry.unitId) })
+    openUnitForm(String(entry.unitId))
   }
 
   function addBaseline(item) {
     const id = String(item.id)
-    setUnitSearch('')
     setFeedback(null)
     setDraft(blankForm(id, data?.baselineDate ?? manilaToday()))
-    setParams({ unit: id })
+    openUnitForm(id)
   }
 
   function startVoid(entry) {
@@ -219,13 +228,9 @@ export default function OccupancyHistoryPage() {
   }
 
   return (
-    <DashboardLayout title="Occupancy History">
-      <header className="mb-5">
-        <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-3xl">Occupancy History</h1>
-        <p className="mt-1 text-sm text-[var(--muted)]">Record move-ins, move-outs, and changes in resident headcount.</p>
-      </header>
+    <>
 
-      <div role="tablist" aria-label="Occupancy history sections" onKeyDown={navigateTabs} className="mb-5 flex w-full gap-1 rounded-xl border border-[var(--border)] bg-white p-1 sm:w-fit">
+      <div role="tablist" aria-label="Occupancy history sections" onKeyDown={navigateTabs} className="mb-5 grid w-full grid-cols-2 gap-1 rounded-xl border border-[var(--border)] bg-white p-1 sm:flex sm:w-fit">
         {tabs.map(({ key, label, icon: Icon }) => (
           <button key={key} type="button" role="tab" id={'occupancy-tab-' + key} aria-controls={'occupancy-panel-' + key}
             aria-selected={tab === key} tabIndex={tab === key ? 0 : -1} onClick={() => changeTab(key)}
@@ -243,19 +248,8 @@ export default function OccupancyHistoryPage() {
       <section role="tabpanel" id="occupancy-panel-record" aria-labelledby="occupancy-tab-record" hidden={tab !== 'record'} tabIndex={0}>
         <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
           <Panel title={editing ? 'Edit occupancy change' : 'Record occupancy'} description="Choose a unit and use the date the change takes effect.">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <label className={labelClass}>Search unit number
-                <input type="search" className={inputClass} value={unitSearch} onChange={event => setUnitSearch(event.target.value)} placeholder="e.g. 513" disabled={!units || busy} />
-              </label>
-              <label className={labelClass}>Unit
-                <select className={inputClass} value={unitId} onChange={event => selectUnit(event.target.value)} disabled={!units || busy}>
-                  <option value="">{units ? 'Select a unit' : 'Loading units…'}</option>
-                  {availableUnits.map(item => <option value={item.id} key={item.id}>Unit {item.unitNumber}{item.floor ? ' · Floor ' + item.floor : ''}</option>)}
-                </select>
-              </label>
-            </div>
+            <OccupancyUnitPicker units={units} selectedUnit={unit} onSelect={selectUnit} disabled={!units || busy} />
             {unitsError && <p role="alert" className="mt-3 text-sm text-red-700">{unitsError}</p>}
-            {unitSearch.trim() && matchingUnits?.length === 0 && <p className="mt-3 text-sm text-[var(--muted)]">No units match that number.</p>}
             {unitId && units && !unit && <p className="mt-3 text-sm text-red-700">Unit not found. Choose a unit from the list.</p>}
 
             {unit && (
@@ -359,14 +353,27 @@ export default function OccupancyHistoryPage() {
       </section>
 
       <section role="tabpanel" id="occupancy-panel-history" aria-labelledby="occupancy-tab-history" hidden={tab !== 'history'} tabIndex={0}>
-        <OccupancyHistoryTable entries={data?.activity} loading={!data && !historyError} active={tab === 'history'} today={today}
-          busy={busy} onEdit={editEntry} onVoid={startVoid} />
-      </section>
-
-      <section role="tabpanel" id="occupancy-panel-baselines" aria-labelledby="occupancy-tab-baselines" hidden={tab !== 'baselines'} tabIndex={0}>
-        <OccupancyBaselineTools token={token} baselineDate={data?.baselineDate} missing={missing}
-          loading={!missing && !historyError && !unitsError} onRecord={addBaseline}
-          onImported={count => refreshAfterWrite('Imported ' + count + (count === 1 ? ' occupancy entry.' : ' occupancy entries.'))} />
+        <div role="group" aria-label="Occupancy history source" className="mb-4 flex flex-wrap gap-2">
+          <button type="button" className={showingEstimates ? secondaryClass : primaryClass}
+            aria-pressed={!showingEstimates} onClick={() => setHistoryView('recorded')}>Recorded activity</button>
+          <button type="button" className={showingEstimates ? primaryClass : secondaryClass}
+            aria-pressed={showingEstimates} onClick={() => setHistoryView('estimates')}>Water-based estimates</button>
+        </div>
+        <div hidden={showingEstimates}>
+          <OccupancyHistoryTable entries={data?.activity} loading={!data && !historyError} active={tab === 'history' && !showingEstimates}
+            today={today} busy={busy} onEdit={editEntry} onVoid={startVoid} />
+          <details className="mt-4 rounded-xl border border-[var(--border)] p-4" open={requestedTab === 'baselines' || undefined}>
+            <summary className="cursor-pointer text-sm font-semibold text-emerald-800">Import verified baselines</summary>
+            <div className="mt-4">
+              <OccupancyBaselineTools token={token} baselineDate={data?.baselineDate} missing={missing}
+                loading={!missing && !historyError && !unitsError} onRecord={addBaseline}
+                onImported={count => refreshAfterWrite('Imported ' + count + (count === 1 ? ' occupancy entry.' : ' occupancy entries.'))} />
+            </div>
+          </details>
+        </div>
+        <div hidden={!showingEstimates}>
+          <OccupancyWaterEstimates active={tab === 'history' && showingEstimates} token={token} />
+        </div>
       </section>
 
       <dialog ref={dialogRef} aria-labelledby="void-occupancy-title" aria-describedby="void-occupancy-description"
@@ -387,7 +394,7 @@ export default function OccupancyHistoryPage() {
           </div>
         </form>
       </dialog>
-    </DashboardLayout>
+    </>
   )
 }
 

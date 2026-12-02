@@ -3,7 +3,7 @@ import test from 'node:test';
 import { buildRidgeFeatures, buildRidgeForecast, fitMeterRidgeArtifact, monthIndex,
   regenerateForecasts } from '../services/analytics.js';
 import { allowsLocalRidgePreview, fitMeterRidgeModel, forecastCutover, forecastRebuildCutover,
-  getRidgeRelease, meterCycleDays, predictRidge, selectMeterRidgeModels,
+  getRidgeRelease, meterCycleDays, predictRidge, ridgeCycleMonthLabel, selectMeterRidgeModels,
   validateRidgeArtifact } from '../services/ridgeForecast.js';
 
 const term = (name, coefficient, mean = 0, scale = 1) => ({ name, coefficient, mean, scale });
@@ -64,7 +64,10 @@ test('artifact validation enforces approval, cutoff and the meter-only fallback'
 });
 
 test('closing-month cycles use the previous fifth and normalize only known meter history', () => {
-  assert.equal(meterCycleDays(monthIndex('2026-07-01'), 'closing'), 30);
+  assert.equal(ridgeCycleMonthLabel({}), 'closing');
+  assert.equal(ridgeCycleMonthLabel({ RIDGE_FORECAST_CYCLE_MONTH_LABEL: 'opening' }), 'opening');
+  assert.equal(ridgeCycleMonthLabel({ RIDGE_FORECAST_CYCLE_MONTH_LABEL: '' }), null);
+  assert.equal(meterCycleDays(monthIndex('2026-07-01'), ridgeCycleMonthLabel({})), 30);
   assert.equal(meterCycleDays(monthIndex('2026-08-01'), 'closing'), 31);
   assert.equal(meterCycleDays(monthIndex('2026-01-01'), 'closing'), 31);
   assert.equal(meterCycleDays(monthIndex('2024-03-01'), 'closing'), 29);
@@ -197,8 +200,8 @@ test('default generation persists Ridge even when the latest reading is a spike'
     return { rows: [] };
   } };
   await regenerateForecasts(client, 6, { ridge: null });
-  assert.equal(inserted[2], '2026-07-01');
-  assert.equal(inserted[5], 'RIDGE_REGRESSION');
-  assert.equal(inserted[9], 'READY');
-  assert.match(inserted[10], /meter-history-through-2026-06-01/);
+  assert.deepEqual(inserted.slice(0, 3), [6, '2026-07-01', 'RIDGE_REGRESSION']);
+  const [forecast] = JSON.parse(inserted[3]);
+  assert.equal(forecast.forecast_status, 'READY');
+  assert.match(forecast.status_reason, /meter-history-through-2026-06-01/);
 });

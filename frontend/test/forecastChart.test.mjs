@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { monthlyRange } from '../src/utils/monthlyRange.js'
 import { chartNumber, connectForecastLine } from '../src/utils/forecastChart.js'
 
 const connect = (rows) => connectForecastLine(rows, 'actual', 'projected', 'forecast')
@@ -52,4 +53,19 @@ test('independent consumption and bill connectors retain each others output', ()
   ]
   const result = connectForecastLine(connect(rows), 'bill', 'projectedBill', 'forecastBill')
   assert.deepEqual(result.map((row) => [row.forecast, row.forecastBill]), [[0, 0], [3, 69]])
+})
+test('monthly ranges count calendar history and append one future estimate separately', () => {
+  const history = Array.from({ length: 26 }, (_, index) => ({
+    month: new Date(Date.UTC(2024, index, 1)).toISOString().slice(0, 10), actual: index,
+  })).filter(row => row.month !== '2026-01-01')
+  const rows = [...history, { month: '2026-03-01', estimate: 30 }, { month: '2026-04-01', estimate: 31 }]
+  const options = { actualFields: ['actual'], projectionFields: ['estimate'] }
+  const short = monthlyRange(rows, '3', options)
+  assert.equal(short.historyMonths, 26)
+  assert.deepEqual(short.rows.map(row => row.month), ['2025-12-01', '2026-01-01', '2026-02-01', '2026-03-01'])
+  assert.equal(short.rows[1].actual, undefined)
+  assert.equal(monthlyRange(rows, '24', options).rows.length, 25)
+  assert.equal(monthlyRange(rows, 'ALL', options).rows.length, 27)
+  assert.equal(monthlyRange(rows, '12', { ...options, fillGaps: false }).rows.length, 12)
+  assert.deepEqual(monthlyRange(rows.slice(-2), '12', options).rows, [rows.at(-2)])
 })

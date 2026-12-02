@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Download, FileSpreadsheet, LoaderCircle, RotateCcw, Trash2, Upload } from 'lucide-react'
-import DashboardLayout, { EmptyRow, Panel } from '../../components/DashboardLayout'
+import { EmptyRow, Panel } from '../../components/DashboardLayout'
 import NoticeToast from '../../components/NoticeToast'
 import useAuth from '../../hooks/useAuth'
 import { apiFile, apiRequest } from '../../services/api'
@@ -93,6 +93,7 @@ export default function WaterHistoryImportPage() {
       setFile(null)
       setNotice({ error: '', message: data.message })
     } catch (error) {
+      if (error.data?.code === 'METER_CONTINUITY_MISMATCH') setPreview(null)
       setNotice({ error: error.message, message: '' })
     } finally { setImportStage(''); setBusy(false) }
   }
@@ -145,7 +146,7 @@ export default function WaterHistoryImportPage() {
   }
 
   return (
-    <DashboardLayout title="Upload Water History" description="Import past monthly meter readings for water forecasts.">
+    <div className="space-y-5">
       <NoticeToast key={notice.error || notice.message || 'empty'} error={notice.error} message={notice.message} />
 
       <Panel accent="blue" title="Upload monthly history" description="Select the month the reading cycle ends, then preview the Excel workbook before you confirm the import.">
@@ -172,6 +173,7 @@ export default function WaterHistoryImportPage() {
               <Metric label="Errors" value={preview.summary.errorCount} tone={preview.summary.errorCount ? 'red' : 'slate'} />
               <Metric label="Warnings" value={preview.summary.warningCount} tone={preview.summary.warningCount ? 'amber' : 'slate'} />
             </div>
+            {preview.summary.continuityErrorCount > 0 && <p role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">Meter readings must match between consecutive uploaded months. Check the affected rows below, then preview the corrected workbook.</p>}
             {preview.errors.map((error) => <p key={error} className="mb-2 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>)}
             {preview.warnings.map((warning) => <p key={warning} className="mb-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{warning}</p>)}
             {preview.usesExistingLiveBilling && <p className="mb-4 rounded-lg bg-sky-50 p-3 text-sm text-sky-800">A live billing batch already exists for this month. Confirming will verify this workbook and refresh forecasts without changing saved billing readings.</p>}
@@ -243,7 +245,7 @@ export default function WaterHistoryImportPage() {
       </Panel>
       {deleteTarget && <DeleteImportModal month={monthLabel(deleteTarget.periodMonth)} busy={busy} onCancel={() => setDeleteTarget(null)} onConfirm={deleteMonth} />}
       {clearAllOpen && <ClearAllImportsModal busy={busy} importCount={sortedImports.length} onCancel={() => setClearAllOpen(false)} onConfirm={clearAll} />}
-    </DashboardLayout>
+    </div>
   )
 }
 

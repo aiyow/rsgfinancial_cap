@@ -7,6 +7,7 @@ import { writeAuditLog } from '../services/audit.js';
 import { elapsedOccupancyMonths, effectiveOccupancyEntries, manilaOccupancyDate, occupancyAtDate } from '../services/occupancyHistory.js';
 import { assessOccupancyChange, occupancyInput, parseOccupancyCsv, revisionIdSchema } from '../services/occupancyEntries.js';
 import { meterCycleBounds, ridgeCycleMonthLabel } from '../services/ridgeForecast.js';
+import { loadWaterActivityEstimates, waterHeadcountReference } from '../services/analytics.js';
 
 const router = express.Router();
 const csvSchema = z.object({ csv: z.string().min(1).max(80_000) }).strict();
@@ -182,6 +183,14 @@ router.use(requireAuth, allowRoles('SUPER_ADMIN'));
 router.get('/', async (_req, res, next) => {
   try {
     return res.json(await listOccupancy(pool));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get('/water-estimates', async (_req, res, next) => {
+  try {
+    return res.json({ months: await loadWaterActivityEstimates(pool), reference: waterHeadcountReference });
   } catch (error) {
     return next(error);
   }

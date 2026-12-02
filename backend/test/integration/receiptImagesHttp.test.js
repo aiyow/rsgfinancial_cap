@@ -195,12 +195,12 @@ test('receipt migration and HTTP flow preserve legacy data, image privacy, dupli
 
     // Submit without a preview. The files and pending payment are available before OCR.
     const scansBeforeUpload = scans();
-    const legacyClient = await upload([extraFirst, extraSecond], { type: null });
-    assert.equal(legacyClient.status, 201, JSON.stringify(legacyClient.data));
-    assert.equal(legacyClient.data.ocrStatus, 'QUEUED');
-    assert.equal(legacyClient.data.analysis, undefined);
+    const submission = await upload([extraFirst, extraSecond], { type: null });
+    assert.equal(submission.status, 201, JSON.stringify(submission.data));
+    assert.equal(submission.data.ocrStatus, 'QUEUED');
+    assert.equal(submission.data.analysis, undefined);
     assert.equal(scans(), scansBeforeUpload);
-    const queuedId = legacyClient.data.paymentId;
+    const queuedId = submission.data.paymentId;
     const paymentDetail = async () => (await (await request(`/api/payments/${queuedId}`)).json()).payment;
     const queued = await paymentDetail();
     assert.equal(queued.ocrStatus, 'QUEUED');
@@ -233,6 +233,7 @@ test('receipt migration and HTTP flow preserve legacy data, image privacy, dupli
     }
     const completed = await paymentDetail();
     assert.equal(completed.ocrStatus, 'COMPLETED');
+    assert.equal(completed.ocrDetails.detectedReceiptType, 'BDO');
     assert.equal(Number(completed.ocrAmount), 600);
     assert.equal(completed.ocrReferenceNo, 'BN-20261112-55555555');
     assert.equal(completed.reviewStatus, 'APPROVED');
@@ -263,7 +264,7 @@ test('receipt migration and HTTP flow preserve legacy data, image privacy, dupli
       assert.deepEqual(record, { ocr_status: status, review_status: 'PENDING' });
     }
     t.diagnostic('PASS background OCR, expired lease recovery, manual approval during OCR and terminal scan failure');
-    assert.equal((await request(`/api/payments/${legacyClient.data.paymentId}/receipt`, { id: 4 })).status, 200);
+    assert.equal((await request(`/api/payments/${queuedId}/receipt`, { id: 4 })).status, 200);
     assert.equal((await request(`/api/payments/${paymentId}`, { method: 'DELETE' })).status, 409);
     await db.query("UPDATE payment_submissions SET review_status='REJECTED',reviewed_by=1,reviewed_at=NOW(),remarks='Fixture rejection' WHERE id=$1", [paymentId]);
     assert.equal((await request(`/api/payments/${paymentId}`, { method: 'DELETE' })).status, 200);

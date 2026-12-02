@@ -14,7 +14,7 @@ test('overview exposes read-only guidance to Admin using visible historical/live
   try {
     await query('BEGIN');
     await query(`CREATE TEMP TABLE users(id BIGINT,role TEXT,is_active BOOLEAN,approval_status TEXT,auth_version INTEGER) ON COMMIT DROP;
-      INSERT INTO users VALUES(1,'ADMIN',TRUE,'APPROVED',0),(2,'COLLECTOR',TRUE,'APPROVED',0),(3,'RESIDENT',TRUE,'APPROVED',0);
+      INSERT INTO users VALUES(1,'ADMIN',TRUE,'APPROVED',0),(2,'COLLECTOR',TRUE,'APPROVED',0),(3,'RESIDENT',TRUE,'APPROVED',0),(4,'SUPER_ADMIN',TRUE,'APPROVED',0);
       CREATE TEMP TABLE units(id BIGINT,unit_number TEXT,occupancy_status TEXT) ON COMMIT DROP;
       INSERT INTO units VALUES(1,'101','OCCUPIED'),(2,'102','VACANT'),(3,'103','OCCUPIED'),(4,'104','OCCUPIED'),(5,'105','OCCUPIED');
       CREATE TEMP TABLE billing_periods(id BIGINT,period_start DATE,period_end DATE,period_type TEXT,status TEXT,readings_visible_at TIMESTAMPTZ,water_rate_per_cubic_m NUMERIC) ON COMMIT DROP;
@@ -29,9 +29,11 @@ test('overview exposes read-only guidance to Admin using visible historical/live
     process.env.JWT_SECRET = 'isolated-admin-water-guidance';
     const app = express(); app.use('/api/analytics', analyticsRoutes); app.use(errorHandler);
     server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
-    const url = `http://127.0.0.1:${server.address().port}/api/analytics/overview`;
-    const request = id => fetch(url, { headers: { Authorization: `Bearer ${jwt.sign({ id, authVersion: 0 }, process.env.JWT_SECRET)}` } });
-    assert.equal((await fetch(url)).status, 401);
+    const url = `http://127.0.0.1:${server.address().port}/api/analytics`;
+    const request = (id, path = '/overview', method = 'GET') => fetch(url + path, {
+      method, headers: { Authorization: `Bearer ${jwt.sign({ id, authVersion: 0 }, process.env.JWT_SECRET)}` },
+    });
+    assert.equal((await fetch(url + '/overview')).status, 401);
     assert.equal((await request(3)).status, 403);
     const response = await request(1); assert.equal(response.status, 200);
     const data = await response.json(), guidance = data.adminWaterGuidance;
@@ -57,8 +59,21 @@ test('overview exposes read-only guidance to Admin using visible historical/live
     assert.equal(guidance.recommendations.length, 3);
     const callsBeforeCollector = readCalls.length;
     const collector = await request(2); assert.equal(collector.status, 200);
-    assert.equal(Object.hasOwn(await collector.json(), 'adminWaterGuidance'), false);
+    const collectorData = await collector.json();
+    assert.equal(Object.hasOwn(collectorData, 'adminWaterGuidance'), false);
     assert.ok(!readCalls.slice(callsBeforeCollector).some(sql => sql.includes('occupancy_status')), 'Collector does not run the Admin guidance queries');
+
+    for (const field of ['metrics', 'evaluationHistory', 'evaluationType', 'factorMonitoring']) {
+      assert.equal(Object.hasOwn(data, field), false);
+      assert.equal(Object.hasOwn(collectorData, field), false);
+    }
+    assert.equal((await request(1, '/factor-comparison/evaluate', 'POST')).status, 403);
+    assert.equal((await request(2, '/factor-comparison/evaluate', 'POST')).status, 403);
+    const superAdmin = await request(4);
+    assert.equal(superAdmin.status, 200);
+    const superAdminData = await superAdmin.json();
+    assert.ok(Object.hasOwn(superAdminData, 'metrics'));
+    assert.ok(Array.isArray(superAdminData.evaluationHistory));
 
     // A newer actual period must not silently reuse the old source's forecasts.
     await query(`INSERT INTO billing_periods VALUES(9,'2026-10-05','2026-11-05','LIVE_BILLING','FORWARDED',NULL,30);
@@ -79,6 +94,19 @@ test('overview exposes read-only guidance to Admin using visible historical/live
     assert.equal(empty.status, 'NO_DATA');
     assert.equal(empty.comparison.changePercent, null);
     assert.equal(empty.coverage.totalUnits, 5);
+
+    await query(`ALTER TABLE billing_forecasts ADD COLUMN slope NUMERIC, ADD COLUMN intercept NUMERIC;
+      CREATE TEMP TABLE forecast_factor_runs(id BIGINT) ON COMMIT DROP;
+      CREATE TEMP TABLE billing_forecast_details(forecast_id BIGINT, details JSONB) ON COMMIT DROP;
+      INSERT INTO billing_forecast_details VALUES (1,'{"version":"test-feature-set"}');`);
+    for (const actor of [1, 2, 4]) {
+      const unitResponse = await request(actor, '/units/1');
+      assert.equal(unitResponse.status, 200);
+      const { forecasts } = await unitResponse.json();
+      const forecast = forecasts.find(row => String(row.id) === '1');
+      assert.equal(forecast?.details?.version, actor === 2 ? undefined : 'test-feature-set');
+      assert.equal(Object.hasOwn(forecast, 'details'), actor !== 2);
+    }
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));
     pool.query = originalQuery;

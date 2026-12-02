@@ -52,7 +52,6 @@ try {
     await page.goto(`${base}/resident/bills/171`)
     await page.getByRole('button', { name: 'Upload receipt', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Submit your receipt' })
-    await dialog.getByLabel('Select Receipt Type', { exact: true }).selectOption('GCASH')
     const input = dialog.getByLabel('Receipt images', { exact: true })
     const image = Buffer.from(await page.evaluate(() => {
       const canvas = document.createElement('canvas'); canvas.width = 600; canvas.height = 1000

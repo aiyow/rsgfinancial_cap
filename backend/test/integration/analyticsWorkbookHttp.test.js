@@ -20,7 +20,7 @@ test('history downloads export legacy readings and retain confirmed original wor
     'NODE_ENV', 'DATABASE_URL', 'DB_HOST']
     .map(key => [key, process.env[key]]));
   let modelDirectory;
-  let server, failArchive = false, sequence = 0, readingInserts = 0, historyUpdates = 0;
+  let server, failArchive = false, sequence = 0, readingInserts = 0, historyUpdates = 0, forecastInserts = 0, recommendationInserts = 0;
   const savepoints = [];
   try {
     delete process.env.RIDGE_FORECAST_CUTOVER_MONTH;
@@ -36,7 +36,7 @@ test('history downloads export legacy readings and retain confirmed original wor
         import_workbook_name VARCHAR(255),import_workbook_data BYTEA,import_workbook_uploaded_by BIGINT,
         import_workbook_uploaded_at TIMESTAMPTZ) ON COMMIT DROP;
       CREATE TEMP TABLE meter_readings (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,unit_id BIGINT,billing_period_id BIGINT,
-        recorded_by BIGINT,previous_reading NUMERIC,current_reading NUMERIC,validation_status TEXT,validation_notes TEXT) ON COMMIT DROP;
+        recorded_by BIGINT,previous_reading NUMERIC(12,3),current_reading NUMERIC(12,3),validation_status TEXT,validation_notes TEXT) ON COMMIT DROP;
       CREATE TEMP TABLE billing_forecasts (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,unit_id BIGINT,based_on_period_id BIGINT,
         forecast_for_month DATE,predicted_consumption NUMERIC,estimated_water_charge NUMERIC,model_name TEXT,sample_count INT,
         slope NUMERIC,intercept NUMERIC,forecast_status TEXT,status_reason TEXT,generated_at TIMESTAMPTZ DEFAULT NOW()) ON COMMIT DROP;
@@ -55,6 +55,8 @@ test('history downloads export legacy readings and retain confirmed original wor
     async function routeQuery(sql, values) {
       if (sql.includes('INSERT INTO meter_readings')) readingInserts++;
       if (sql.includes('UPDATE meter_readings')) historyUpdates++;
+      if (sql.includes('INSERT INTO billing_forecasts')) forecastInserts++;
+      if (sql.includes('INSERT INTO prescriptive_recommendations')) recommendationInserts++;
       if(sql==='BEGIN') {const name=`history_${++sequence}`;savepoints.push(name);return query(`SAVEPOINT ${name}`);}
       if(sql==='COMMIT') return query(`RELEASE SAVEPOINT ${savepoints.pop()}`);
       if(sql==='ROLLBACK') {const name=savepoints.pop();await query(`ROLLBACK TO SAVEPOINT ${name}`);return query(`RELEASE SAVEPOINT ${name}`);}
@@ -112,14 +114,53 @@ test('history downloads export legacy readings and retain confirmed original wor
       const wb = new ExcelJS.Workbook(); wb.addWorksheet('Readings').addRows([headers, ...rows]);
       return Buffer.from(await wb.xlsx.writeBuffer());
     };
-    const previewRaw = async buffer => {
-      const form = new FormData(); form.append('periodMonth','2026-03'); form.append('file',new Blob([buffer],{type:workbookMimeType}),'readings.xlsx');
+    const previewRaw = async (buffer, periodMonth = '2026-03') => {
+      const form = new FormData(); form.append('periodMonth',periodMonth); form.append('file',new Blob([buffer],{type:workbookMimeType}),'readings.xlsx');
       const response = await request('/preview',{method:'POST',body:form}); assert.equal(response.status,200); return response.json();
     };
     const raw = await rawWorkbook(['UNIT','PREVIOUS','CURRENT'],[['101',120,130],['102',205,210]]);
     const rawPreview = await previewRaw(raw);
     assert.equal(rawPreview.valid,true); assert.equal(rawPreview.rows[0].consumption,10);
     assert.equal(rawPreview.rows[0].waterCharge,undefined); assert.equal(rawPreview.waterRate,null);
+
+    const mismatchedReading = await rawWorkbook(['UNIT','PREVIOUS','CURRENT'],[['101',120.001,130],['102',205,210]]);
+    assert.equal((await previewRaw(mismatchedReading)).valid, true, 'A gap has no adjacent month to compare');
+    await query('SAVEPOINT meter_continuity');
+    assert.equal((await upload()).status, 201);
+    assert.equal((await previewRaw(raw)).valid, true, 'Matching consecutive readings pass');
+    const roundedReading = await rawWorkbook(['UNIT','PREVIOUS','CURRENT'],[['101',120.0004,130],['102',205,210]]);
+    assert.equal((await previewRaw(roundedReading)).valid, true, 'Comparison uses the stored meter precision');
+    const invalidContinuity = await previewRaw(mismatchedReading);
+    assert.equal(invalidContinuity.valid, false);
+    assert.equal(invalidContinuity.summary.errorCount, 1);
+    assert.equal(invalidContinuity.summary.continuityErrorCount, 1);
+    assert.match(invalidContinuity.rows[0].errors[0], /PREVIOUS is 120\.001 m³.*saved CURRENT of 120 m³ for February 2026/);
+    assert.deepEqual(invalidContinuity.rows[1].errors, []);
+
+    const insertCount = readingInserts;
+    const rejected = await upload(mismatchedReading, '2026-03');
+    assert.equal(rejected.status, 409, 'A preview that predates a new upload cannot bypass confirmation validation');
+    const rejection = await rejected.json();
+    assert.equal(rejection.code, 'METER_CONTINUITY_MISMATCH');
+    assert.match(rejection.message, /Unit 101.*February 2026/);
+    const directJson = await request('', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ periodMonth: '2026-03', readings: [
+        { unitId: 1, previousReading: 120.001, currentReading: 130 }, { unitId: 2, previousReading: 205, currentReading: 210 },
+      ] }),
+    });
+    assert.equal(directJson.status, 409);
+    assert.equal(readingInserts, insertCount);
+    assert.equal((await query("SELECT COUNT(*)::int AS count FROM billing_periods WHERE period_start='2026-03-01'")).rows[0].count, 0);
+
+    const backfilledWorkbook = await rawWorkbook(['UNIT','PREVIOUS','CURRENT'],[['101',100,109.999],['102',200,200]]);
+    const invalidBackfill = await previewRaw(backfilledWorkbook, '2026-01');
+    assert.equal(invalidBackfill.valid, false);
+    assert.match(invalidBackfill.rows[0].errors[0], /CURRENT is 109\.999 m³.*saved PREVIOUS of 110 m³ for February 2026/);
+    assert.equal((await upload(backfilledWorkbook, '2026-01')).status, 409);
+    assert.equal(Number((await query('SELECT current_reading FROM meter_readings WHERE unit_id=1 AND billing_period_id=100')).rows[0].current_reading), 110);
+    await query('ROLLBACK TO SAVEPOINT meter_continuity');
+    await query('RELEASE SAVEPOINT meter_continuity');
+
     const present = await previewRaw(await rawWorkbook([' units ','previous','present'],[['101',120,130],['102',205,210]]));
     assert.equal(present.valid,true,'Existing PRESENT and plural UNITS headers remain accepted');
     const rated = await rawWorkbook(['UNIT','PREVIOUS','CURRENT','CONSUMPTION','Water Rate (₱/m³)','WATER BILLED'],
@@ -234,11 +275,13 @@ test('history downloads export legacy readings and retain confirmed original wor
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ periodMonth, waterRatePerCubicM: 23, readings }),
     });
+    const writesBeforeJune = forecastInserts;
     const june = await importJson('2026-06', [
       { unitId: 1, previousReading: 150, currentReading: 160 },
       { unitId: 2, previousReading: 200, currentReading: 200 },
     ]);
     assert.equal(june.status, 201, await june.text());
+    assert.equal(forecastInserts - writesBeforeJune, 1, 'All unit forecasts for the cycle are written together');
     const savedJune = (await query(`SELECT f.* FROM billing_forecasts f JOIN billing_periods p
       ON p.id=f.based_on_period_id WHERE p.period_start='2026-06-01' ORDER BY f.unit_id`)).rows;
     assert.equal(savedJune[0].model_name, 'RIDGE_REGRESSION');
@@ -254,8 +297,10 @@ test('history downloads export legacy readings and retain confirmed original wor
     const post = (path, actor = 1) => fetch(`http://127.0.0.1:${server.address().port}${path}`, {
       method: 'POST', headers: { Authorization: `Bearer ${token(actor)}` },
     });
+    const writesBeforeForward = recommendationInserts;
     const forward = await post('/api/billing-periods/207/forward', 4);
     assert.equal(forward.status, 200, await forward.text());
+    assert.equal(recommendationInserts - writesBeforeForward, 1, 'Recommendations are upserted together');
     assert.equal((await query('SELECT DISTINCT model_name FROM billing_forecasts WHERE based_on_period_id=207')).rows[0].model_name,
       'RIDGE_REGRESSION');
     const refresh = await post('/api/analytics/refresh-forecasts');

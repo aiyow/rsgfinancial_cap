@@ -11,7 +11,7 @@ import ChargePaymentSummary from '../../components/ChargePaymentSummary'
 import { isWaterOnly, payableBalance, purposeLabels } from '../../utils/chargePayments'
 import useAuth from '../../hooks/useAuth'
 import { apiFile, apiRequest } from '../../services/api'
-import { RECEIPT_ACCEPT, RECEIPT_TYPES, MAX_RECEIPT_IMAGES, receiptFileError } from '../../utils/receiptFilePolicy'
+import { RECEIPT_ACCEPT, MAX_RECEIPT_IMAGES, receiptFileError } from '../../utils/receiptFilePolicy'
 
 const inputClass = 'mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-slate-900 file:px-3 file:py-2 file:text-sm file:font-bold file:text-white'
 
@@ -26,7 +26,6 @@ export default function ResidentBillPage() {
   const [bill, setBill] = useState(null)
   const [paymentPurpose, setPaymentPurpose] = useState('')
   const [files, setFiles] = useState([])
-  const [receiptType, setReceiptType] = useState('')
   const [receiptError, setReceiptError] = useState('')
   const [receiptNotice, setReceiptNotice] = useState({ error: '', message: '', submitted: false })
   const [imagePreviews, setImagePreviews] = useState([])
@@ -95,7 +94,6 @@ export default function ResidentBillPage() {
 
   function openPaymentProof() {
     updateReceiptFiles([])
-    setReceiptType('')
     setReceiptError('')
     setReceiptNotice({ error: '', message: '', submitted: false })
     setPaymentProofOpen(true)
@@ -119,14 +117,9 @@ export default function ResidentBillPage() {
     updateReceiptFiles(next)
   }
 
-  function changeReceiptType(value) {
-    setReceiptType(value)
-    resetReceiptFeedback()
-  }
-
   function validateReceiptSelection() {
-    return !receiptType ? 'Choose the bank or app that issued your receipt.'
-      : !files.length ? 'Choose one or two receipt images first.' : files.map(receiptFileError).find(Boolean) || ''
+    if (!files.length) return 'Choose one or two receipt images first.'
+    return files.map(receiptFileError).find(Boolean) || ''
   }
 
   async function submitReceipt(event) {
@@ -144,11 +137,9 @@ export default function ResidentBillPage() {
     try {
       const body = new FormData()
       files.forEach(file => body.append('receipt', file))
-      body.append('receiptType', receiptType)
       body.append('paymentPurpose', selectedPurpose)
       await apiRequest(`/api/payments/bills/${id}`, { method: 'POST', token, body })
       updateReceiptFiles([])
-      setReceiptType('')
       setPaymentProofOpen(false)
       setReceiptNotice({
         error: '',
@@ -225,19 +216,19 @@ export default function ResidentBillPage() {
               <div><h2 className="text-sm font-black text-slate-950">Payment actions</h2><p className="mt-1 text-xs text-slate-600">Pay, then upload your receipt for Admin review.</p></div>
               <fieldset disabled={offline} className="grid grid-cols-2 gap-2 sm:flex"><button type="button" disabled={!paymentQrUrl} onClick={() => setQrFullscreen(true)} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"><QrCode size={16} aria-hidden="true" />Scan to pay</button><button type="button" disabled={!canSubmit} onClick={openPaymentProof} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300"><Upload size={16} aria-hidden="true" />{canSubmit ? 'Upload receipt' : 'Fully paid'}</button></fieldset>
             </div>
-            <details className="mt-3 border-t border-emerald-100 pt-2 text-xs text-slate-600"><summary className="min-h-11 cursor-pointer py-3 font-semibold text-emerald-800">How to submit payment proof</summary><ol className="list-decimal space-y-1.5 pl-5 pb-2"><li>Open Scan to pay.</li><li>Pay the selected category balance shown above.</li><li>Choose the receipt type and one or two JPEG/JPG or PNG images of the same payment.</li><li>Submit the receipt for Admin review.</li></ol></details>
+            <details className="mt-3 border-t border-emerald-100 pt-2 text-xs text-slate-600"><summary className="min-h-11 cursor-pointer py-3 font-semibold text-emerald-800">How to submit payment proof</summary><ol className="list-decimal space-y-1.5 pl-5 pb-2"><li>Open Scan to pay.</li><li>Pay the selected category balance shown above.</li><li>Choose one or two JPEG/JPG or PNG images of the same payment.</li><li>Submit the receipt for Admin review.</li></ol></details>
           </section>
         </>
       )}
       {reportingError && <ReportSoaErrorModal busy={busy} errorReport={errorReport} onChange={(field, value) => setErrorReport((current) => ({ ...current, [field]: value }))} onClose={() => setReportingError(false)} onSubmit={submitBillingError} />}
       {qrFullscreen && paymentQrUrl && <PaymentQrModal qrUrl={paymentQrUrl} onClose={() => setQrFullscreen(false)} onDownload={downloadPaymentQr} />}
-      {paymentProofOpen && <SubmitPaymentProofModal receiptError={receiptError} notice={receiptNotice} onDismissNotice={dismissReceiptNotice} paymentPurpose={selectedPurpose} busy={busy || receiptNotice.submitted} files={files} receiptType={receiptType} onReceiptTypeChange={changeReceiptType} imagePreviews={imagePreviews} submittingReceipt={submittingReceipt} onClose={() => setPaymentProofOpen(false)} onSelectReceipt={selectReceipt} onSubmit={submitReceipt} />}
+      {paymentProofOpen && <SubmitPaymentProofModal receiptError={receiptError} notice={receiptNotice} onDismissNotice={dismissReceiptNotice} paymentPurpose={selectedPurpose} busy={busy || receiptNotice.submitted} files={files} imagePreviews={imagePreviews} submittingReceipt={submittingReceipt} onClose={() => setPaymentProofOpen(false)} onSelectReceipt={selectReceipt} onSubmit={submitReceipt} />}
       {receiptNotice.submitted && <PaymentSubmittedModal unitNumber={bill?.unitNumber} purpose={purposeLabels[selectedPurpose]} onContinue={() => navigate('/resident/payments', { replace: true, state: { filter: 'PENDING' } })} />}
     </DashboardLayout>
   )
 }
 
-function SubmitPaymentProofModal({ receiptError, notice, onDismissNotice, paymentPurpose, busy, files, receiptType, onReceiptTypeChange, imagePreviews, submittingReceipt, onClose, onSelectReceipt, onSubmit }) {
+function SubmitPaymentProofModal({ receiptError, notice, onDismissNotice, paymentPurpose, busy, files, imagePreviews, submittingReceipt, onClose, onSelectReceipt, onSubmit }) {
   const modalRef = useRef(null)
   const feedback = notice.dismissed ? '' : receiptError || notice.error
 
@@ -288,11 +279,9 @@ function SubmitPaymentProofModal({ receiptError, notice, onDismissNotice, paymen
         </div>}
         <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto p-5 lg:grid-cols-[0.9fr_1.1fr] sm:p-6">
           <form onSubmit={onSubmit} className="space-y-4">
-            <label className="block text-sm font-bold text-slate-700">Select Receipt Type<select aria-label="Select Receipt Type" required disabled={busy} value={receiptType} onChange={event => onReceiptTypeChange(event.target.value)} aria-describedby="receipt-type-help" className={inputClass}><option value="">Select receipt type</option>{Object.entries(RECEIPT_TYPES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-            <p id="receipt-type-help" className="text-xs text-slate-500">Choose the bank or app that issued the receipt, even if the money was sent to a different bank.</p>
             <label className="block text-sm font-bold text-slate-700">Receipt images<input type="file" multiple accept={RECEIPT_ACCEPT} disabled={busy} aria-invalid={Boolean(receiptError)} aria-describedby={`receipt-file-help${feedback ? ' receipt-form-feedback' : ''}`} onChange={onSelectReceipt} className={inputClass} /></label>
             <p id="receipt-file-help" className="text-xs text-slate-500">Select up to 2 images of the same payment together. JPEG/JPG (.jpg, .jpeg, .jfif) or PNG (.png), up to 5 MB per image. Choosing again replaces your selection.</p>
-            <button type="submit" disabled={busy || !files.length || !receiptType || Boolean(receiptError)} className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300">
+            <button type="submit" disabled={busy || !files.length || Boolean(receiptError)} className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300">
               {submittingReceipt ? <><LoaderCircle size={16} className="animate-spin" />Submitting proof…</> : 'Submit payment proof'}
             </button>
             {submittingReceipt && <div role="status" className="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-950"><span className="grid size-9 shrink-0 place-items-center rounded-full bg-white text-emerald-700 shadow-sm"><LoaderCircle size={18} className="animate-spin" /></span><div><p className="font-black">Submitting your payment proof…</p><p className="mt-0.5 text-emerald-800">Please keep this window open while we upload your receipt.</p></div></div>}

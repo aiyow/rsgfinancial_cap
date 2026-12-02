@@ -2,6 +2,34 @@ import { randomUUID } from 'node:crypto';
 import { cycleClimatology, forecastIsoDay, weatherConfig } from './forecastWeather.js';
 import { meterCycleBounds } from './ridgeForecast.js';
 
+const dayMs = 86_400_000;
+const pupCalendar = {
+  source: 'PUP Sta. Mesa · AY 2026–2027',
+  sourceUrl: 'https://www.pup.edu.ph/about/calendar',
+  knownAt: '2026-03-26T00:00:00+08:00',
+  start: '2026-08-17',
+  end: '2027-08-15',
+};
+export const publishedAcademicBreaks = [
+  { key: 'pup-2026-christmas-vacation', date: '2026-12-23', endDate: '2027-01-05', name: 'Christmas vacation' },
+  { key: 'pup-2027-long-vacation', date: '2027-06-01', endDate: '2027-08-15', name: 'Long vacation' },
+].map(event => ({ ...event, id: event.key, type: 'school_break',
+  source: pupCalendar.source, sourceUrl: pupCalendar.sourceUrl, knownAt: pupCalendar.knownAt }));
+const publishedByKey = new Map(publishedAcademicBreaks.map(event => [event.key, event]));
+
+export function isPublishedAcademicBreak(id) {
+  return publishedByKey.has(id);
+}
+
+export function describeCalendarEntry(entry) {
+  const {
+    date, endDate, name, source, sourceUrl,
+  } = publishedByKey.get(entry.key) ?? {};
+  return { ...entry, editable: Boolean(source) || entry.source.startsWith('Staff ('),
+    ...(source ? { published: { date, endDate, name, source, sourceUrl }, revised: entry.id !== entry.key } : {}),
+  };
+}
+
 // Signed annual proclamations, with public release dates used for historical replay.
 // date-holidays supplies Philippine names. The proclamation date list overrides
 // library rules where the government moves a date or announces a working day.
@@ -71,43 +99,126 @@ export async function seedPhilippinesCalendar(db, library = null) {
   ON CONFLICT (calendar_key,known_at) DO NOTHING`, [JSON.stringify(years), JSON.stringify(events)]);
 }
 
+async function calendarSchema(db) {
+  const { rows: [schema] } = await db.query(`SELECT to_regclass('holiday_calendar') AS table,
+    EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('holiday_calendar')
+      AND attname='end_date' AND NOT attisdropped) AS "rangeSupported",
+    EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('holiday_calendar')
+      AND attname='is_deleted' AND NOT attisdropped) AS "deletionSupported"`);
+  return schema;
+}
+
 export async function loadCalendar(db) {
-  const { rows: [schema] } = await db.query("SELECT to_regclass('holiday_calendar') AS table");
+  const schema = await calendarSchema(db);
   if (!schema?.table) return { supported: false, years: [], events: [] };
   const { rows: years } = await db.query('SELECT year,source,known_at AS "knownAt" FROM holiday_calendar_year ORDER BY year');
-  const { rows: events } = await db.query('SELECT id,calendar_key AS key,date,name,type,source,known_at AS "knownAt" FROM holiday_calendar ORDER BY known_at,id');
-  return { supported: true, years, events };
+  const rangeFields = schema.rangeSupported ? ',end_date AS "endDate",source_url AS "sourceUrl"' : '';
+  const deletionField = schema.deletionSupported ? ',is_deleted AS deleted' : '';
+  const { rows: events } = await db.query(`SELECT id,calendar_key AS key,date,name,type,source,known_at AS "knownAt"${rangeFields}${deletionField}
+    FROM holiday_calendar ORDER BY known_at,id`);
+  return { supported: true, rangeSupported: schema.rangeSupported, deletionSupported: schema.deletionSupported,
+    years, events: [...events, ...publishedAcademicBreaks] };
 }
 
 export function calendarAsOf(events, cutoff) {
   const current = new Map();
   for (const event of events) {
-    if (new Date(event.knownAt).getTime() < cutoff) current.set(event.key, event);
+    const known = new Date(event.knownAt).getTime();
+    const existing = current.get(event.key);
+    if (known < cutoff && (!existing || known >= new Date(existing.knownAt).getTime())) current.set(event.key, event);
   }
-  return [...current.values()].sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+  return [...current.values()].map(event => event.deleted ? publishedByKey.get(event.key) : event)
+    .filter(Boolean).sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
 }
 
 export function countCycleHolidays(calendar, opening, closing) {
-  const startDate = forecastIsoDay(opening), endDate = forecastIsoDay(closing);
+  const startDate = forecastIsoDay(opening);
   const asOf = Date.parse(startDate + 'T00:00:00+08:00');
   const years = new Set(calendar.years.filter(row => new Date(row.knownAt).getTime() < asOf).map(row => row.year));
   const from = Number(startDate.slice(0, 4)), through = new Date(closing - 1).getUTCFullYear();
   for (let year = from; year <= through; year++) if (!years.has(year)) return null;
-  return new Set(calendarAsOf(calendar.events, asOf).filter(row => row.date >= startDate && row.date < endDate).map(row => row.date)).size;
+  // Legacy single-date entries retain their old holiday counts. New break ranges have their own factor.
+  const holidays = calendarAsOf(calendar.events, asOf).filter(row => !(row.type === 'school_break' && row.endDate));
+  return countCoveredDays(holidays, opening, closing);
+}
+
+function countCoveredDays(events, opening, closing) {
+  const days = new Set();
+  for (const event of events) {
+    const start = Math.max(opening, Date.parse(event.date));
+    const end = Math.min(closing, Date.parse(event.endDate ?? event.date) + dayMs);
+    for (let day = start; day < end; day += dayMs) days.add(day);
+  }
+  return days.size;
+}
+
+export function countCycleAcademicBreaks(calendar, opening, closing) {
+  const startDate = forecastIsoDay(opening);
+  const asOf = Date.parse(startDate + 'T00:00:00+08:00');
+  const breaks = calendarAsOf(calendar.events, asOf).filter(event => event.type === 'school_break');
+  const vacationDays = countCoveredDays(breaks, opening, closing);
+  if (vacationDays) return vacationDays;
+  const withinPublishedCalendar = calendar.supported && Date.parse(pupCalendar.knownAt) < asOf &&
+    startDate >= pupCalendar.start && forecastIsoDay(closing - 1) <= pupCalendar.end;
+  return withinPublishedCalendar ? 0 : null;
+}
+
+async function lockCalendarEntry(db, id, deletionSupported) {
+  let key = id;
+  if (!isPublishedAcademicBreak(id)) {
+    const { rows: [requested] } = await db.query("SELECT calendar_key AS key FROM holiday_calendar WHERE id=$1 AND source LIKE 'Staff (%'", [id]);
+    if (!requested) return null;
+    key = requested.key;
+  }
+  // Calendar mutations share this lock on the first stored revision of the entry.
+  await db.query('SELECT id FROM holiday_calendar WHERE calendar_key=$1 ORDER BY id LIMIT 1 FOR UPDATE', [key]);
+  const { rows: [latest] } = await db.query(`SELECT id${deletionSupported ? ',is_deleted AS deleted' : ''}
+    FROM holiday_calendar WHERE calendar_key=$1 ORDER BY known_at DESC,id DESC LIMIT 1`, [key]);
+  return { key, latest };
 }
 
 export async function saveCalendarEvent(db, input, actor) {
+  const schema = await calendarSchema(db);
   let key = randomUUID();
   if (input.id) {
-    const { rows: [existing] } = await db.query("SELECT calendar_key AS key FROM holiday_calendar WHERE id=$1 AND source LIKE 'Staff (%'", [input.id]);
-    if (!existing) return null;
-    key = existing.key;
+    const current = await lockCalendarEntry(db, input.id, schema.deletionSupported);
+    if (!current) return null;
+    const { latest } = current;
+    key = current.key;
+    const stale = isPublishedAcademicBreak(input.id)
+      ? latest && !latest.deleted : latest?.deleted || String(latest?.id) !== String(input.id);
+    if (stale) return { stale: true };
   }
-  const { rows: [entry] } = await db.query(`INSERT INTO holiday_calendar (calendar_key,date,name,type,source)
-    VALUES ($1,$2,$3,$4,$5) RETURNING id,date,name,type,source`, [key, input.date, input.name, input.type, 'Staff (' + actor + ')']);
+  const published = publishedByKey.get(key);
+  if (published && input.type !== 'school_break') return { invalidPublishedType: true };
+  const saveRange = published || input.endDate || input.sourceUrl;
+  if (saveRange && !schema.rangeSupported) return { migrationRequired: true };
+  const common = [key, input.date, input.name, input.type, 'Staff (' + actor + ')'];
+  const entryFields = 'id,calendar_key AS key,date,name,type,source,known_at AS "knownAt"';
+  const { rows: [entry] } = saveRange
+    ? await db.query(`INSERT INTO holiday_calendar (calendar_key,date,name,type,source,end_date,source_url,known_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,clock_timestamp()) RETURNING ${entryFields},end_date AS "endDate",source_url AS "sourceUrl"`,
+    [...common, input.endDate ?? input.date, input.sourceUrl ?? null])
+    : await db.query(`INSERT INTO holiday_calendar (calendar_key,date,name,type,source,known_at)
+      VALUES ($1,$2,$3,$4,$5,clock_timestamp()) RETURNING ${entryFields}`, common);
   return entry;
 }
 
+export async function removeCalendarEvent(db, id, actor) {
+  if (!(await calendarSchema(db)).deletionSupported) return { migrationRequired: true };
+  const current = await lockCalendarEntry(db, id, true);
+  if (!current || isPublishedAcademicBreak(id)) return null;
+  const { key, latest } = current;
+  const published = publishedByKey.get(key);
+  const entry = published ? describeCalendarEntry(published) : null;
+  if (latest.deleted) return { key, entry };
+  if (String(latest.id) !== String(id)) return { stale: true };
+  const { rows: [removal] } = await db.query(`INSERT INTO holiday_calendar (calendar_key,date,name,type,source,known_at,is_deleted)
+    SELECT calendar_key,date,name,type,$2,clock_timestamp(),TRUE FROM holiday_calendar WHERE id=$1
+    RETURNING id,calendar_key AS key,date,name,type,known_at AS "knownAt",is_deleted AS deleted`,
+  [id, 'Staff (' + actor + ')']);
+  return { key, entry, removal };
+}
 export async function loadCycleInputContext(db, label) {
   if (!label) return null;
   const { rows: [schema] } = await db.query("SELECT to_regclass('weather_daily') AS table");
@@ -126,6 +237,7 @@ export async function loadCycleInputContext(db, label) {
         days_in_cycle: (closing - opening) / 86_400_000,
         month_sin: Math.sin(angle), month_cos: Math.cos(angle),
         holiday_days: countCycleHolidays(calendar, opening, closing),
+        academic_break_days: countCycleAcademicBreaks(calendar, opening, closing),
         ...cycleClimatology(weather, opening, closing),
       });
     }

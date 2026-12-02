@@ -53,7 +53,11 @@ export default function OccupancyBaselineTools({ token, baselineDate, missing, l
 
   return (
     <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-      <Panel title="Import occupancy baselines" description="Use one row per unit with its verified status and headcount as of the first reading cycle.">
+      <Panel title="Import occupancy baselines" description="A baseline is a unit’s verified occupancy at the start of the first imported billing cycle.">
+        <div className="mb-4 rounded-lg bg-[var(--app-bg)] px-3 py-3 text-sm text-[var(--ink)]">
+          <p>{baselineDate ? 'Use records that establish the unit’s status as of ' + formatOccupancyDate(baselineDate) + '.' : 'The first imported water cycle will set the baseline date.'} Check dated lease, move-in, or vacancy records.</p>
+          <p className="mt-2">If the old status is unknown, leave the baseline blank. Use <strong>Record Change</strong> when you have a verified status and effective date.</p>
+        </div>
         <p className="mb-3 text-sm text-[var(--muted)]">
           Use YYYY-MM-DD dates. For occupied units, enter a whole headcount or write <strong>UNKNOWN</strong> in HEADCOUNT.
           For vacant units, use 0. TYPE can be Owner-occupied, Long-term tenant, Short-term rental, Under renovation, or blank.
@@ -102,7 +106,7 @@ export default function OccupancyBaselineTools({ token, baselineDate, missing, l
         )}
       </Panel>
       <Panel title="Units without an occupancy baseline" description={baselineDate
-        ? 'Verified baseline required as of ' + formatOccupancyDate(baselineDate) + '.'
+        ? 'Baseline date · ' + formatOccupancyDate(baselineDate)
         : 'The first historical water import sets the baseline date. The list shows units with no saved record.'}>
         {loading && <p role="status" className="text-sm text-[var(--muted)]">Checking units…</p>}
         {missing?.length > 0 && <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">

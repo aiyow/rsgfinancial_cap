@@ -255,6 +255,43 @@ async function verifyLiveBillingReadings(client, billingPeriodId, readings) {
   return null;
 }
 
+function lockHistoryImports(client) {
+  return client.query("SELECT pg_advisory_xact_lock(hashtextextended('analytics-history-imports', 0))");
+}
+
+async function findMeterContinuityErrors(client, periodStart, readings) {
+  if (!readings.length) return [];
+  // Compare the workbook at the same three-decimal precision as saved meter readings.
+  const result = await client.query(
+    `SELECT u.unit_number AS "unitNumber", u.id AS "unitId",
+       TO_CHAR(p.period_start, 'FMMonth YYYY') AS "savedMonth",
+       p.period_start < $1::date AS "isPreviousMonth",
+       CASE WHEN p.period_start < $1::date THEN ROUND(r."previousReading", 3)
+         ELSE ROUND(r."currentReading", 3) END AS "workbookReading",
+       CASE WHEN p.period_start < $1::date THEN m.current_reading
+         ELSE m.previous_reading END AS "savedReading"
+     FROM billing_periods p
+     JOIN meter_readings m ON m.billing_period_id = p.id
+     JOIN units u ON u.id = m.unit_id
+     JOIN jsonb_to_recordset($2::jsonb) AS r("unitId" bigint, "previousReading" numeric, "currentReading" numeric)
+       ON r."unitId" = m.unit_id
+     WHERE p.period_type = 'HISTORICAL_ANALYTICS'
+       AND p.period_start IN ($1::date - INTERVAL '1 month', $1::date + INTERVAL '1 month')
+       AND CASE WHEN p.period_start < $1::date THEN ROUND(r."previousReading", 3) <> m.current_reading
+         ELSE ROUND(r."currentReading", 3) <> m.previous_reading END
+     ORDER BY p.period_start, u.unit_number`,
+    [periodStart, JSON.stringify(readings)],
+  );
+  return result.rows.map(row => {
+    const [workbookColumn, savedColumn] = row.isPreviousMonth ? ["PREVIOUS", "CURRENT"] : ["CURRENT", "PREVIOUS"];
+    return {
+      unitId: String(row.unitId),
+      unitNumber: row.unitNumber,
+      message: `${workbookColumn} is ${Number(row.workbookReading)} m³. It must match the saved ${savedColumn} of ${Number(row.savedReading)} m³ for ${row.savedMonth}.`,
+    };
+  });
+}
+
 router.use(requireAuth);
 router.use(allowRoles("SUPER_ADMIN"));
 
@@ -321,16 +358,22 @@ router.post("/preview", upload.single("file"), async (req, res, next) => {
       ORDER BY CASE WHEN period_type = 'LIVE_BILLING' THEN 0 ELSE 1 END, period_start DESC LIMIT 1`, [periodStart]);
     const unitsResult = await pool.query("SELECT id, unit_number FROM units ORDER BY unit_number");
     const preview = await parseWorkbook(req.file.buffer, unitsResult.rows);
+    const comparableRows = preview.rows.filter(row => !row.errors.length);
+    const continuityErrors = await findMeterContinuityErrors(pool, periodStart, comparableRows);
+    const rowsByUnit = new Map(comparableRows.map(row => [String(row.unitId), row]));
+    for (const { unitId, message } of continuityErrors) rowsByUnit.get(unitId).errors.push(message);
     return res.json({
       periodMonth: parsedMonth.data,
       usesExistingLiveBilling: existing.rows[0]?.periodType === "LIVE_BILLING",
       ...preview,
+      valid: preview.valid && continuityErrors.length === 0,
       summary: {
         rowCount: preview.summary?.rowCount || 0,
         unitCount: preview.summary?.unitCount || unitsResult.rowCount,
         missingReadingCount: preview.summary?.missingReadingCount || 0,
         flaggedCount: preview.rows.filter((row) => row.currentReading !== null && row.previousReading !== null && row.currentReading < row.previousReading).length,
-        errorCount: preview.summary?.errorCount || preview.errors.length,
+        errorCount: (preview.summary?.errorCount ?? preview.errors.length) + continuityErrors.length,
+        continuityErrorCount: continuityErrors.length,
         warningCount: preview.summary?.warningCount || preview.warnings.length,
       },
     });
@@ -357,6 +400,7 @@ router.post("/", upload.single("file"), async (req, res, next) => {
     const { periodStart, periodEnd } = periodDates(body.periodMonth);
     client = await pool.connect();
     await client.query("BEGIN");
+    await lockHistoryImports(client);
 
     const existing = await client.query(
       `SELECT id, period_type AS "periodType", water_rate_per_cubic_m AS "waterRate" FROM billing_periods
@@ -364,8 +408,6 @@ router.post("/", upload.single("file"), async (req, res, next) => {
        ORDER BY CASE WHEN period_type = 'LIVE_BILLING' THEN 0 ELSE 1 END, period_start DESC LIMIT 1 FOR UPDATE`,
       [periodStart],
     );
-
-    if (body.waterRatePerCubicM === undefined) body.waterRatePerCubicM = await historyWaterRate(client, periodStart, existing.rows[0]);
 
     const unitsResult = await client.query("SELECT id FROM units ORDER BY id");
     const expected = new Set(unitsResult.rows.map((unit) => Number(unit.id)));
@@ -375,6 +417,17 @@ router.post("/", upload.single("file"), async (req, res, next) => {
       return res.status(400).json({ message: "Submit one reading for every valid unit only." });
     }
 
+    const [mismatch] = await findMeterContinuityErrors(client, periodStart, body.readings);
+    if (mismatch) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        code: "METER_CONTINUITY_MISMATCH",
+        message: `Unit ${mismatch.unitNumber}. ${mismatch.message} Correct the workbook and preview it again.`,
+      });
+    }
+
+    if (body.waterRatePerCubicM === undefined) body.waterRatePerCubicM = await historyWaterRate(client, periodStart, existing.rows[0]);
+
     const beforeReadings = existing.rows[0] ? await auditReadings(client, [existing.rows[0].id]) : [];
     if (existing.rows[0]?.periodType === "LIVE_BILLING") {
       const livePeriod = existing.rows[0];
@@ -382,10 +435,10 @@ router.post("/", upload.single("file"), async (req, res, next) => {
         await client.query("ROLLBACK");
         return res.status(409).json({ message: "The workbook water rate does not match the saved live billing batch." });
       }
-      const mismatch = await verifyLiveBillingReadings(client, livePeriod.id, body.readings);
-      if (mismatch) {
+      const liveMismatch = await verifyLiveBillingReadings(client, livePeriod.id, body.readings);
+      if (liveMismatch) {
         await client.query("ROLLBACK");
-        return res.status(409).json({ message: `${mismatch} Update the billing batch instead.` });
+        return res.status(409).json({ message: `${liveMismatch} Update the billing batch instead.` });
       }
       await regenerateForecastsFromPeriod(client, livePeriod.id);
       await regeneratePrescriptiveRecommendations(client);
@@ -468,6 +521,7 @@ router.delete("/:periodMonth", async (req, res, next) => {
     const { periodStart } = periodDates(parsedMonth.data);
     client = await pool.connect();
     await client.query("BEGIN");
+    await lockHistoryImports(client);
     const period = await client.query(
       "SELECT id FROM billing_periods WHERE period_start = $1 AND period_type = 'HISTORICAL_ANALYTICS' FOR UPDATE",
       [periodStart],
@@ -498,6 +552,7 @@ router.delete("/", validateBody(clearImportsSchema), async (req, res, next) => {
   try {
     client = await pool.connect();
     await client.query("BEGIN");
+    await lockHistoryImports(client);
     const actor = await client.query("SELECT password_hash AS \"passwordHash\" FROM users WHERE id = $1 FOR UPDATE", [req.user.id]);
     const passwordMatches = actor.rows[0] && await verifyPassword(req.validatedBody.currentPassword, actor.rows[0].passwordHash);
     if (!passwordMatches) {

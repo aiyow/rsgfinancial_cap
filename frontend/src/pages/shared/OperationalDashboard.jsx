@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { AlertTriangle, Building2, CircleDollarSign, Droplets, FileText, Gauge, ScrollText, ReceiptText, RefreshCw, TrendingUp, UserRoundCheck, WalletCards } from 'lucide-react'
@@ -7,6 +7,8 @@ import useAuth from '../../hooks/useAuth'
 import { apiRequest } from '../../services/api'
 import { chartNumber, connectForecastLine } from '../../utils/forecastChart'
 import AdminWaterGuidance from '../../components/AdminWaterGuidance'
+import MonthRangeSelect from '../../components/MonthRangeSelect'
+import { DEFAULT_MONTH_RANGE, monthKey, monthlyRange } from '../../utils/monthlyRange'
 
 const paymentStatusColors = {
   Paid: '#2f8f5b',
@@ -50,42 +52,6 @@ function ChartPanel({ title, description, descriptionBelow = false, variant, fil
   return <section className={`collector-chart-panel min-w-0 overflow-hidden rounded-2xl border border-[var(--border)] bg-gradient-to-b from-white to-slate-50/60 p-5 shadow-sm sm:p-6 ${variant === 'trend' ? 'collector-trend-chart' : ''}`}><div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"><div><p className="capitalize text-[10px] font-black tracking-[0.14em] text-[var(--primary)]">Live insight</p><h2 className="mt-1 capitalize text-base font-black text-[var(--ink)]">{title}</h2>{!descriptionBelow && <p className="mt-1 text-sm text-[var(--muted)]">{description}</p>}</div>{filter}</div><div className="mt-5 h-72">{children}</div>{descriptionBelow && <p className="mt-5 text-sm text-[var(--muted)]">{description}</p>}{footer}</section>
 }
 
-const waterBillStatisticalRanges = [
-  { value: 'twoMonths', label: '2 months', months: 2 },
-  { value: 'fourMonths', label: '4 months', months: 4 },
-  { value: 'sixMonths', label: '6 months', months: 6 },
-  { value: 'twelveMonths', label: '12 months', months: 12 },
-]
-
-function filterChartRows(rows, range, ranges) {
-  const months = ranges.find((option) => option.value === range)?.months || 12
-  return rows.slice(-months)
-}
-
-function StatisticalFilter({ ranges, value, onChange }) {
-  const [open, setOpen] = useState(false)
-  const filterRef = useRef(null)
-  const selectedOption = ranges.find((option) => option.value === value) || ranges[0]
-
-  useEffect(() => {
-    function closeOnOutsideClick(event) {
-      if (!filterRef.current?.contains(event.target)) setOpen(false)
-    }
-
-    function closeOnEscape(event) {
-      if (event.key === 'Escape') setOpen(false)
-    }
-
-    document.addEventListener('mousedown', closeOnOutsideClick)
-    document.addEventListener('keydown', closeOnEscape)
-    return () => {
-      document.removeEventListener('mousedown', closeOnOutsideClick)
-      document.removeEventListener('keydown', closeOnEscape)
-    }
-  }, [])
-
-  return <div ref={filterRef} className="relative z-10 w-32 shrink-0"><p className="capitalize mb-1.5 text-[10px] font-black tracking-[0.12em] text-[var(--muted)]">Statistical filter</p><button type="button" onClick={() => setOpen((current) => !current)} aria-expanded={open} aria-haspopup="listbox" className="flex min-h-10 w-full items-center justify-between rounded-lg border border-[var(--primary)] bg-white px-3 text-left text-[11px] font-bold text-[var(--ink)] shadow-sm outline-none transition hover:border-emerald-700 focus:ring-2 focus:ring-emerald-100"><span>{selectedOption.label}</span><svg viewBox="0 0 20 20" aria-hidden="true" className={`size-4 text-[var(--primary)] transition ${open ? 'rotate-180' : ''}`} fill="currentColor"><path fillRule="evenodd" d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.17l3.71-3.94a.75.75 0 1 1 1.09 1.03l-4.25 4.51a.75.75 0 0 1-1.1 0L5.21 8.26a.75.75 0 0 1 .02-1.05Z" clipRule="evenodd" /></svg></button>{open && <div role="listbox" aria-label="Statistical filter" className="absolute right-0 top-[calc(100%+6px)] w-full overflow-hidden rounded-xl border border-[var(--border)] bg-white p-1.5 shadow-[0_12px_28px_rgba(15,44,29,0.18)]">{ranges.map((option) => <button key={option.value} type="button" role="option" aria-selected={option.value === value} onClick={() => { onChange(option.value); setOpen(false) }} className={`block w-full rounded-lg px-3 py-2 text-left text-[11px] font-semibold transition ${option.value === value ? 'bg-[var(--primary)] text-white shadow-sm' : 'text-[var(--muted)] hover:bg-[var(--app-bg)] hover:text-[var(--primary)]'}`}>{option.label}</button>)}</div>}</div>
-}
 
 function ProgressRow({ label, value, amount, tone = 'emerald' }) {
   const colors = { emerald: 'bg-emerald-600', amber: 'bg-amber-500', red: 'bg-rose-600', blue: 'bg-sky-600' }
@@ -101,9 +67,20 @@ function QuickStat({ label, value, detail, tone = 'slate' }) {
 const chartTooltipStyle = { borderRadius: 12, border: '1px solid #dbe5df', boxShadow: '0 10px 28px rgba(15, 44, 29, 0.12)', fontSize: 12 }
 
 function BillingTrendChart({ monthly }) {
-  const latestLiveBilling = monthly.slice(-1)
-  return <ChartPanel title="Billing and collection trend" description="Billed amounts compared with payments applied in the current live billing month." variant="trend">
-    {latestLiveBilling.length ? <ResponsiveContainer width="100%" height="100%"><BarChart data={latestLiveBilling} margin={{ top: 8, right: 8, left: -10, bottom: 0 }} barGap={7}><defs><linearGradient id="dashboardBilled" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#3b82f6" /><stop offset="100%" stopColor="#1d4ed8" /></linearGradient><linearGradient id="dashboardCollected" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#4ade80" /><stop offset="100%" stopColor="#15803d" /></linearGradient></defs><CartesianGrid vertical={false} stroke="#e2e8f0" strokeDasharray="4 4" /><XAxis dataKey="label" tick={{ fontSize: 12, fill: '#64748b' }} tickLine={false} axisLine={false} /><YAxis tick={{ fontSize: 11, fill: '#64748b' }} tickLine={false} axisLine={false} tickFormatter={(value) => `₱${Math.round(value / 1000)}k`} /><Tooltip contentStyle={chartTooltipStyle} cursor={{ fill: 'rgba(37, 99, 235, 0.06)' }} formatter={(value) => money(value)} /><Legend wrapperStyle={{ fontSize: 12, paddingTop: 12 }} /><Bar dataKey="billed" name="Billed" fill="url(#dashboardBilled)" radius={[6, 6, 0, 0]} maxBarSize={36} animationBegin={0} animationDuration={900} animationEasing="ease-out" /><Bar dataKey="collected" name="Collected" fill="url(#dashboardCollected)" radius={[6, 6, 0, 0]} maxBarSize={36} animationBegin={120} animationDuration={900} animationEasing="ease-out" /></BarChart></ResponsiveContainer> : <EmptyRow message="No billing periods are available yet." />}
+  const [range, setRange] = useState(DEFAULT_MONTH_RANGE)
+  const totals = new Map()
+  for (const row of monthly) {
+    const key = monthKey(row.month)
+    if (!key) continue
+    const existing = totals.get(key)
+    totals.set(key, { month: key + '-01', billed: (existing?.billed ?? 0) + row.billed,
+      collected: (existing?.collected ?? 0) + row.collected })
+  }
+  const history = monthlyRange([...totals.values()], range)
+  const trend = history.rows.map(row => ({ ...row, label: month(row.month) }))
+  return <ChartPanel title="Billing and collection trend" description="Monthly bills and payments applied to those billing periods." variant="trend"
+    filter={<MonthRangeSelect label="Billing trend range" value={range} onChange={setRange} historyMonths={history.historyMonths} />}>
+    {trend.length ? <ResponsiveContainer width="100%" height="100%"><BarChart data={trend} margin={{ top: 8, right: 8, left: -10, bottom: 0 }} barGap={7}><defs><linearGradient id="dashboardBilled" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#3b82f6" /><stop offset="100%" stopColor="#1d4ed8" /></linearGradient><linearGradient id="dashboardCollected" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#4ade80" /><stop offset="100%" stopColor="#15803d" /></linearGradient></defs><CartesianGrid vertical={false} stroke="#e2e8f0" strokeDasharray="4 4" /><XAxis dataKey="label" interval="preserveStartEnd" minTickGap={16} tick={{ fontSize: 12, fill: '#64748b' }} tickLine={false} axisLine={false} /><YAxis tick={{ fontSize: 11, fill: '#64748b' }} tickLine={false} axisLine={false} tickFormatter={(value) => `₱${Math.round(value / 1000)}k`} /><Tooltip contentStyle={chartTooltipStyle} cursor={{ fill: 'rgba(37, 99, 235, 0.06)' }} formatter={(value) => money(value)} /><Legend wrapperStyle={{ fontSize: 12, paddingTop: 12 }} /><Bar dataKey="billed" name="Billed" fill="url(#dashboardBilled)" radius={[6, 6, 0, 0]} maxBarSize={36} animationBegin={0} animationDuration={900} animationEasing="ease-out" /><Bar dataKey="collected" name="Collected" fill="url(#dashboardCollected)" radius={[6, 6, 0, 0]} maxBarSize={36} animationBegin={120} animationDuration={900} animationEasing="ease-out" /></BarChart></ResponsiveContainer> : <EmptyRow message="No billing periods are available yet." />}
   </ChartPanel>
 }
 
@@ -114,9 +91,13 @@ function BillStatusChart({ billStatus }) {
 }
 
 function WaterTrendChart({ waterTrend, isAdmin, guidance }) {
-  const [range, setRange] = useState('sixMonths')
-  const filteredWaterTrend = filterChartRows(waterTrend, range, waterBillStatisticalRanges)
-  return <ChartPanel title="Historical vs Projected Water Bill" description="Actual water charges compared with the projected water bill for the selected periods." descriptionBelow filter={<StatisticalFilter ranges={waterBillStatisticalRanges} value={range} onChange={setRange} />} footer={isAdmin ? <AdminWaterGuidance guidance={guidance} /> : null}>
+  const [range, setRange] = useState(DEFAULT_MONTH_RANGE)
+  const history = monthlyRange(waterTrend, range, { actualFields: ['actualWaterBill'], projectionFields: ['projectedWaterBill'] })
+  const filteredWaterTrend = connectForecastLine(history.rows.map(row => ({ ...row, label: month(row.month) })),
+    'actualWaterBill', 'projectedWaterBill', 'forecastWaterBill')
+  return <ChartPanel title="Historical vs Projected Water Bill" description="Actual water charges compared with the projected water bill for the selected periods." descriptionBelow
+    filter={<MonthRangeSelect label="Water bill chart range" value={range} onChange={setRange} historyMonths={history.historyMonths} />}
+    footer={isAdmin ? <AdminWaterGuidance guidance={guidance} /> : null}>
     {filteredWaterTrend.length ? <ResponsiveContainer width="100%" height="100%">
       <AreaChart data={filteredWaterTrend} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
         <defs>
@@ -124,12 +105,12 @@ function WaterTrendChart({ waterTrend, isAdmin, guidance }) {
           <linearGradient id="dashboardForecastWater" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#a78bfa" stopOpacity={0.28} /><stop offset="100%" stopColor="#a78bfa" stopOpacity={0.02} /></linearGradient>
         </defs>
         <CartesianGrid vertical={false} stroke="#e2e8f0" strokeDasharray="4 4" />
-        <XAxis dataKey="label" angle={-25} textAnchor="end" height={70} interval={0} tickMargin={8} tick={{ fontSize: 11, fill: '#64748b' }} tickLine={false} axisLine={false} />
+        <XAxis dataKey="label" angle={-25} textAnchor="end" height={70} interval="preserveStartEnd" minTickGap={16} tickMargin={8} tick={{ fontSize: 11, fill: '#64748b' }} tickLine={false} axisLine={false} />
         <YAxis tick={{ fontSize: 11, fill: '#64748b' }} tickLine={false} axisLine={false} tickFormatter={(value) => `₱${Math.round(value / 1000)}k`} />
         <Tooltip contentStyle={chartTooltipStyle} formatter={(value, name) => [money(value), name]} />
         <Legend wrapperStyle={{ fontSize: 12, paddingTop: 12 }} />
         <Area type="monotone" dataKey="actualWaterBill" name="Historical water bill" stroke="#2563eb" fill="url(#dashboardActualWater)" strokeWidth={3} dot={{ r: 3, fill: '#2563eb', strokeWidth: 0 }} activeDot={{ r: 6, fill: '#2563eb' }} isAnimationActive animationBegin={0} animationDuration={1000} animationEasing="ease-out" />
-        <Area type="monotone" dataKey="forecastWaterBill" name="Projected water bill" stroke="#7c3aed" fill="url(#dashboardForecastWater)" strokeWidth={3} strokeDasharray="7 5" dot={{ r: 3, fill: '#7c3aed', strokeWidth: 0 }} activeDot={{ r: 6, fill: '#7c3aed' }} connectNulls isAnimationActive animationBegin={140} animationDuration={1000} animationEasing="ease-out" />
+        <Area type="monotone" dataKey="forecastWaterBill" name="Projected water bill" stroke="#7c3aed" fill="url(#dashboardForecastWater)" strokeWidth={3} strokeDasharray="7 5" dot={{ r: 3, fill: '#7c3aed', strokeWidth: 0 }} activeDot={{ r: 6, fill: '#7c3aed' }} isAnimationActive animationBegin={140} animationDuration={1000} animationEasing="ease-out" />
       </AreaChart>
     </ResponsiveContainer> : <EmptyRow message="No water analytics data is available yet." />}
   </ChartPanel>
@@ -177,13 +158,14 @@ export default function OperationalDashboard({ role }) {
   const metrics = data?.metrics || {}
   const monthly = (data?.monthly || []).map((row) => ({ ...row, label: month(row.month), billed: Number(row.billed), collected: Number(row.collected), consumption: Number(row.consumption) }))
   const billStatus = (data?.billStatus || []).map((row) => ({ ...row, value: Number(row.value) }))
-  const waterTrend = connectForecastLine((data?.analytics?.chartSeries || []).map((row) => ({
+  const waterTrend = (data?.analytics?.chartSeries || []).map((row) => ({
+    month: row.month,
     label: month(row.month),
     actualConsumption: chartNumber(row.actualConsumption),
     projectedConsumption: chartNumber(row.projectedConsumption),
     actualWaterBill: chartNumber(row.actualWaterBill),
     projectedWaterBill: chartNumber(row.projectedWaterBill),
-  })), 'actualWaterBill', 'projectedWaterBill', 'forecastWaterBill')
+  }))
   const currentBilled = Number(metrics.currentBilled || 0)
   const currentCollected = Number(metrics.currentCollected || 0)
   const collectionRate = ratio(currentCollected, currentBilled)

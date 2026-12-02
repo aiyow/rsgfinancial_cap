@@ -46,10 +46,10 @@ test('persisted generation filters training visibility and marks units missing t
   assert.match(queries.find((row) => row.sql.includes('FROM meter_readings')).sql, /FORWARDED.*CLOSED/);
   assert.match(queries.find((row) => row.sql.includes('FROM meter_readings')).sql, /readings_visible_at IS NOT NULL/);
   const insert = queries.find((row) => row.sql.includes('INSERT INTO billing_forecasts'));
-  assert.equal(insert.params[2], '2026-09-01');
-  assert.equal(insert.params[3], null);
-  assert.equal(insert.params[5], 'RIDGE_REGRESSION');
-  assert.equal(insert.params[9], 'INSUFFICIENT_DATA');
+  assert.deepEqual(insert.params.slice(0, 3), [8, '2026-09-01', 'RIDGE_REGRESSION']);
+  const [forecast] = JSON.parse(insert.params[3]);
+  assert.equal(forecast.predicted_consumption, null);
+  assert.equal(forecast.forecast_status, 'INSUFFICIENT_DATA');
 });
 
 test("only the latest consecutive valid segment is selected", () => {

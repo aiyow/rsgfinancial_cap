@@ -122,6 +122,67 @@ export function selectConsecutiveReadings(history, windowSize = MAX_WINDOW_SIZE)
   return segment;
 }
 
+function waterActivityShare(volumes) {
+  return volumes.length > 0 ? volumes.filter(volume => volume > 0).length / volumes.length : null;
+}
+
+export const waterHeadcountReference = Object.freeze({
+  low: 80,
+  high: 150,
+  sourceName: 'Metro Midsayap Water District guidance',
+  sourceUrl: 'https://metromidsayap-water.gov.ph/wp-content/uploads/2023/03/URR-2023-March-2023.pdf#page=22',
+});
+
+function estimateWaterHeadcount(readings, cycleMonthLabel) {
+  if (!readings.length) return null;
+  const days = readings.reduce((total, row) => total + meterCycleDays(monthIndex(row.periodStart), cycleMonthLabel ?? 'closing'), 0);
+  if (!days) return null;
+  const cubicMeters = readings.reduce((total, row) => total + Number(row.consumption), 0);
+  const litersPerDay = (cubicMeters * 1000) / days;
+  const { low, high } = waterHeadcountReference;
+  return {
+    litersPerDay,
+    equivalentResidents: litersPerDay / ((low + high) / 2),
+    range: litersPerDay >= low ? {
+      min: Math.max(1, Math.floor(litersPerDay / high)),
+      max: Math.ceil(litersPerDay / low),
+    } : null,
+  };
+}
+
+export async function loadWaterActivityEstimates(client, cycleMonthLabel = ridgeCycleMonthLabel()) {
+  const firstMonth = '2025-06-01';
+  const lastMonth = '2025-12-01';
+  const [units, readings] = await Promise.all([
+    client.query('SELECT id, unit_number AS "unitNumber" FROM units ORDER BY unit_number'),
+    client.query(`
+      SELECT m.unit_id AS "unitId", p.period_start AS "periodStart",
+        m.current_reading - m.previous_reading AS consumption, m.validation_status AS "validationStatus"
+      FROM meter_readings m JOIN billing_periods p ON p.id = m.billing_period_id
+      WHERE p.period_type = 'HISTORICAL_ANALYTICS' AND ${analyticsPeriodCondition('p')}
+        AND ${ridgeObservedPeriodCondition('p')} AND p.period_start >= $1 AND p.period_start < $2
+      ORDER BY p.period_start`, [RIDGE_HISTORY_START, lastMonth]),
+  ]);
+  const byUnit = new Map(units.rows.map(unit => [String(unit.id), []]));
+  for (const reading of readings.rows) byUnit.get(String(reading.unitId))?.push(reading);
+
+  const months = [];
+  for (let month = firstMonth; month <= lastMonth; month = nextMonthStart(month)) {
+    const target = monthIndex(month);
+    const rows = units.rows.map(unit => {
+      const previous = byUnit.get(String(unit.id)).filter(reading => monthIndex(reading.periodStart) < target);
+      const recent = previous.length && monthIndex(previous.at(-1).periodStart) === target - 1
+        ? selectConsecutiveReadings(previous, 3) : [];
+      const activityShare = waterActivityShare(recent.map(reading => Number(reading.consumption)));
+      return { unitId: unit.id, unitNumber: unit.unitNumber, cyclesObserved: recent.length,
+        signal: activityShare === null ? 'INSUFFICIENT_DATA' : activityShare > 0 ? 'WATER_ACTIVITY' : 'NO_WATER_ACTIVITY',
+        headcount: estimateWaterHeadcount(recent, cycleMonthLabel) };
+    });
+    months.push({ month, rows });
+  }
+  return months;
+}
+
 export function buildRidgeFeatures(history, {
   unitId, sourceMonth, area, minWindow = MIN_WINDOW_SIZE, cycleMonthLabel, occupancyHistory, cycleInputs,
 }) {
@@ -177,7 +238,28 @@ export function buildRidgeFeatures(history, {
     ...dailyFeatures,
     ...occupancyCycleFeatures(occupancyHistory, source + 1, cycleMonthLabel, Boolean(cycleInputs)),
   };
-  if (cycleInputs) Object.assign(features, buildRegisteredFeatures({ ...features, ...cycleInputs(source + 1) }));
+  if (cycleInputs) {
+    const calendar = cycleInputs(source + 1);
+    const usage = selected.map(row => Number(row.consumption));
+    const lastZero = usage.lastIndexOf(0);
+    const activity = waterActivityShare(recent);
+    const headcount = estimateWaterHeadcount(six.slice(-3), cycleMonthLabel)?.equivalentResidents;
+    const knownHeadcount = features.headcount_known === 1 && Number.isFinite(features.avg_headcount);
+    const knownTenure = features.move_in_known === 1 && Number.isFinite(features.months_since_move_in);
+    const typical = median(usage.slice(-5));
+    const weighted = usage.reduce((sum, value) => sum * 0.5 + value, 0) / (2 * (1 - 0.5 ** usage.length));
+    Object.assign(features, buildRegisteredFeatures({
+      ...features, ...calendar, recent_water_activity: activity, estimated_headcount: headcount,
+      recent_median: typical, weighted_usage: weighted, window_mean: usage.reduce((a, b) => a + b, 0) / usage.length,
+      cycle_adjusted_usage: cycleDays === null ? null : cycleDays * recent.reduce((sum, value, i) =>
+        sum + value / meterCycleDays(source - 2 + i, cycleMonthLabel), 0) / 3,
+      occupancy_input: features.occupied_ratio ?? activity, occupancy_verified: Number(Number.isFinite(features.occupied_ratio)),
+      headcount_input: knownHeadcount ? features.avg_headcount : headcount, headcount_verified: Number(knownHeadcount),
+      tenure_input: knownTenure ? Math.min(24, features.months_since_move_in) : usage.length - lastZero - 1,
+      tenure_verified: Number(knownTenure), annual_input: lag12 ?? typical, annual_observed: Number(lag12 !== null),
+      break_input: calendar.academic_break_days ?? calendar.holiday_days, break_known: Number(Number.isFinite(calendar.academic_break_days)),
+    }));
+  }
   return { status: 'READY', sampleCount, features };
 }
 
@@ -201,6 +283,11 @@ export function buildRidgeForecast(history, { unitId, sourceMonth, waterRate, ar
     return { status: 'INSUFFICIENT_DATA', sampleCount: status.sampleCount, modelName: RIDGE_MODEL_NAME,
       reason: 'Ridge Regression did not produce a usable estimate.' };
   }
+  const preferred = artifact.models[0];
+  const fallback = trackDetails && explanation.model !== preferred;
+  const missingPreferredInputs = fallback ? preferred.features.filter(term => term.name !== 'unitId' &&
+    !Number.isFinite(status.features[term.name])).map(term => term.name) : [];
+  if (fallback && preferred.dailyRate && !(status.features.cycle_days > 0)) missingPreferredInputs.push('cycle_days');
   return {
     status: 'READY',
     sampleCount: status.sampleCount,
@@ -215,6 +302,8 @@ export function buildRidgeForecast(history, { unitId, sourceMonth, waterRate, ar
       trainingRows: explanation.model.trainingRows ?? null, trainedAt: artifact.trainedAt ?? null,
       trainedThrough: artifact.trainedThroughMonth ?? sourceMonth, intercept: explanation.model.intercept,
       multiplier: explanation.multiplier, contributions: explanation.contributions,
+      ...(explanation.model.logScale ? { logScale: true } : {}),
+      ...(fallback ? { fallback, missingPreferredInputs: [...new Set(missingPreferredInputs)] } : {}),
     } } : {}),
   };
 }
@@ -350,21 +439,26 @@ export async function regenerateForecasts(client, billingPeriodId, {
   await client.query("DELETE FROM billing_forecasts WHERE based_on_period_id = $1", [billingPeriodId]);
   const forecastMonth = nextMonthStart(period.periodStart);
   const details = [];
-  for (const unit of unitsResult.rows) {
+  const forecasts = unitsResult.rows.map(unit => {
     const history = historyByUnit.get(Number(unit.id)) || [];
     const options = { unitId: unit.id, waterRate: period.waterRate, sourceMonth: period.periodStart };
     const forecast = buildRidgeForecast(history, { ...options, artifact, occupancyHistory: occupancyByUnit.get(String(unit.id)),
       cycleInputs, trackDetails: compareFactors });
     if (forecast.details) details.push({ unitId: unit.id, details: forecast.details });
+    return { unit_id: unit.id, predicted_consumption: forecast.predictedConsumption ?? null,
+      estimated_water_charge: forecast.estimatedWaterCharge ?? null, sample_count: forecast.sampleCount,
+      forecast_status: forecast.status, status_reason: forecast.reason };
+  });
+  if (forecasts.length) {
     await client.query(
       `INSERT INTO billing_forecasts
         (unit_id, based_on_period_id, forecast_for_month, predicted_consumption,
         estimated_water_charge, model_name, sample_count, slope, intercept, forecast_status, status_reason)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-      [unit.id, billingPeriodId, forecastMonth, forecast.predictedConsumption ?? null,
-        forecast.estimatedWaterCharge ?? null, RIDGE_MODEL_NAME,
-        forecast.sampleCount, null, null,
-        forecast.status, forecast.reason],
+       SELECT f.unit_id, $1, $2, f.predicted_consumption, f.estimated_water_charge,
+         $3, f.sample_count, NULL, NULL, f.forecast_status, f.status_reason
+       FROM jsonb_to_recordset($4::jsonb) AS f(unit_id bigint, predicted_consumption numeric,
+         estimated_water_charge numeric, sample_count integer, forecast_status varchar, status_reason text)`,
+      [billingPeriodId, forecastMonth, RIDGE_MODEL_NAME, JSON.stringify(forecasts)],
     );
   }
   if (compareFactors) await saveForecastDetails(client, billingPeriodId, details);
@@ -707,11 +801,13 @@ async function supersedeInactiveRecommendations(client, latestPeriodId, desiredK
      FROM prescriptive_recommendations WHERE status = ANY($1::varchar[])`,
     [ACTIVE_STATUSES],
   );
-  for (const item of existing.rows) {
-    if (!supersedeOlderPeriods && Number(item.basedOnPeriodId) !== Number(latestPeriodId)) continue;
+  const obsolete = existing.rows.filter(item => {
+    const isLatest = String(item.basedOnPeriodId) === String(latestPeriodId);
     const key = `${item.unitId}:${item.basedOnPeriodId}:${item.recommendationType}`;
-    if (Number(item.basedOnPeriodId) === Number(latestPeriodId) && desiredKeys.has(key)) continue;
-    await client.query("UPDATE prescriptive_recommendations SET status = 'SUPERSEDED', updated_at = NOW() WHERE id = $1", [item.id]);
+    return isLatest ? !desiredKeys.has(key) : supersedeOlderPeriods;
+  });
+  if (obsolete.length) {
+    await client.query("UPDATE prescriptive_recommendations SET status = 'SUPERSEDED', updated_at = NOW() WHERE id = ANY($1::bigint[])", [obsolete.map(item => item.id)]);
   }
 }
 
@@ -767,19 +863,26 @@ export async function regeneratePrescriptiveRecommendations(client, options = {}
   const desiredKeys = new Set(desired.map((item) => `${item.unitId}:${period.id}:${item.recommendationType}`));
   await supersedeInactiveRecommendations(client, period.id, desiredKeys, Boolean(generatedPeriodId));
   const residentVisible = ['GENERATED', 'FORWARDED', 'CLOSED'].includes(period.status);
-  for (const item of desired) {
-    const visible = residentVisible && isResidentVisibleRecommendation(item.recommendationType);
+  if (desired.length) {
+    const rows = desired.map(item => ({
+      unit_id: item.unitId, forecast_id: item.forecastId, recommendation_type: item.recommendationType,
+      priority: item.priority, message: item.message, evidence: item.evidence,
+      resident_visible: residentVisible && isResidentVisibleRecommendation(item.recommendationType),
+    }));
     await client.query(
       `INSERT INTO prescriptive_recommendations
         (unit_id, based_on_period_id, forecast_id, recommendation_type, priority, message, evidence, resident_visible_at, resident_visible_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, CASE WHEN $8 THEN NOW() ELSE NULL END, $9)
+       SELECT r.unit_id, $1, r.forecast_id, r.recommendation_type, r.priority, r.message, r.evidence,
+         CASE WHEN r.resident_visible THEN NOW() END, CASE WHEN r.resident_visible THEN $2::bigint END
+       FROM jsonb_to_recordset($3::jsonb) AS r(unit_id bigint, forecast_id bigint, recommendation_type varchar,
+         priority varchar, message varchar, evidence jsonb, resident_visible boolean)
        ON CONFLICT (unit_id, based_on_period_id, recommendation_type) DO UPDATE
        SET forecast_id = EXCLUDED.forecast_id, priority = EXCLUDED.priority, message = EXCLUDED.message, evidence = EXCLUDED.evidence,
            status = CASE WHEN prescriptive_recommendations.status = 'SUPERSEDED' THEN 'OPEN' ELSE prescriptive_recommendations.status END,
-           resident_visible_at = CASE WHEN $8 THEN COALESCE(prescriptive_recommendations.resident_visible_at, NOW()) ELSE prescriptive_recommendations.resident_visible_at END,
-           resident_visible_by = CASE WHEN $8 THEN COALESCE(prescriptive_recommendations.resident_visible_by, $9) ELSE prescriptive_recommendations.resident_visible_by END,
+           resident_visible_at = COALESCE(prescriptive_recommendations.resident_visible_at, EXCLUDED.resident_visible_at),
+           resident_visible_by = COALESCE(prescriptive_recommendations.resident_visible_by, EXCLUDED.resident_visible_by),
            updated_at = NOW()`,
-      [item.unitId, period.id, item.forecastId, item.recommendationType, item.priority, item.message, JSON.stringify(item.evidence), visible, visible ? options.residentVisibleBy : null],
+      [period.id, options.residentVisibleBy ?? null, JSON.stringify(rows)],
     );
   }
   return desired;

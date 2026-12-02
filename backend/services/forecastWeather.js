@@ -30,6 +30,24 @@ export async function loadWeatherStatus(db, config = weatherConfig()) {
   return { available: true, enabled: config.enabled, ...coverage, ...state, source, attribution: weatherAttribution };
 }
 
+export async function loadMonthlyWeatherHistory(db, config = weatherConfig()) {
+  const { rows } = await db.query(`
+    WITH months AS (
+      SELECT DATE_TRUNC('month', date::timestamp)::date AS month,
+        AVG(temp_mean_c) AS "averageTemperatureC",
+        SUM(rain_mm) AS "totalRainfallMm",
+        COUNT(*)::int AS "storedDays",
+        COUNT(*) FILTER (WHERE is_provisional)::int AS "provisionalDays"
+      FROM weather_daily
+      WHERE latitude = $1 AND longitude = $2
+      GROUP BY 1
+    )
+    SELECT months.*, (month + INTERVAL '1 month')::date - month AS "daysInMonth"
+    FROM months
+    ORDER BY month DESC`, [config.latitude, config.longitude]);
+  return rows;
+}
+
 export async function fetchWeatherRange(start, end, today, config, fetchImpl = fetch) {
   const base = config.apiKey ? 'https://customer-archive-api.open-meteo.com' : 'https://archive-api.open-meteo.com';
   const url = new URL('/v1/archive', base);

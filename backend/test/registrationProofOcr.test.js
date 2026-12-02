@@ -129,6 +129,128 @@ test('extracts only labeled ID details, including split names and a following-li
   });
 });
 
+const readReferenceCard = (...lines) => mergeRegistrationProofReadings(assessRegistrationProof(cardSpans(...lines), 'ID'));
+
+test('uses bilingual passport labels and a checksum-checked fallback for the passport number', () => {
+  const passport = [
+    ['REPUBLIKA NG PILIPINAS / REPUBLIC OF THE PHILIPPINES', 32, 12, 528],
+    ['PASAPORTE / PASSPORT', 54, 46, 175],
+    ['Apelyido / Surname', 210, 73, 120], ['TEST CASTRO', 210, 92, 130],
+    ['Pangalan / Given Names', 210, 112, 150], ['MIRA', 210, 131, 60],
+    ['Panggitnang Apelyido / Middle Name', 210, 150, 203], ['EXAMPLE', 210, 169, 80],
+    ['Petsa ng Pagkakaloob / Date of Issue', 210, 195, 230], ['15 MAY 2024', 210, 214, 90],
+    ['Petsa ng Pagkawala ng Bisa / Valid Until', 210, 234, 236], ['14 MAY 2034', 210, 253, 90],
+  ];
+  const mrzTop = 'P<PHLTEST<CASTRO<<MIRA'.padEnd(44, '<');
+  const mrzTail = 'PHL9603150F3405140' + '<'.repeat(14) + '00';
+  assert.deepEqual(readReferenceCard(...passport, ['Pasaporte Blg. / Passport No. P1234567B', 375, 45, 230]), {
+    printedName: 'MIRA EXAMPLE TEST CASTRO', idType: 'Philippine Passport', idNumber: 'P1234567B', birthDate: null,
+    address: null, issuingAuthority: null, issueDate: '15 MAY 2024', expiryDate: '14 MAY 2034',
+  });
+  const numberFromMrz = check => ['P1234567B' + check + mrzTail, 35, 353, 530, 20];
+  const top = [mrzTop, 35, 320, 530, 20];
+  assert.equal(readReferenceCard(...passport, top, numberFromMrz(2)).idNumber, 'P1234567B');
+  assert.equal(readReferenceCard(...passport, top, numberFromMrz(6)).idNumber, null);
+  assert.equal(readReferenceCard(...passport, top, numberFromMrz(2), ['Passport No. Z0000441', 375, 47, 190]).idNumber, null);
+});
+
+test('reads a UMID CRN, split names, inline birth date and wrapped address', () => {
+  const fields = readReferenceCard(
+    ['Unified Multi-Purpose ID', 190, 30, 160], ['CRN - 0001-0002345-6', 256, 70, 166],
+    ['SURNAME', 178, 100, 80], ['TEST CASTRO', 178, 119, 105],
+    ['GIVEN NAME', 178, 144, 90], ['MIRA', 178, 163, 50],
+    ['MIDDLE NAME', 178, 183, 90], ['EXAMPLE', 178, 201, 70],
+    ['SEX F DATE OF BIRTH 1996/03/15', 178, 222, 220], ['ADDRESS', 178, 243, 65],
+    ['99 FIXTURE ROAD', 178, 262, 114], ['SAMPLE CITY', 178, 282, 110],
+    ['METRO MANILA', 178, 301, 100], ['PHILIPPINES 0000', 178, 320, 125],
+  );
+  assert.equal(fields.idType, 'UMID');
+  assert.equal(fields.idNumber, '0001-0002345-6');
+  assert.equal(fields.printedName, 'MIRA EXAMPLE TEST CASTRO');
+  assert.equal(fields.birthDate, '1996/03/15');
+  assert.equal(fields.address, '99 FIXTURE ROAD SAMPLE CITY METRO MANILA PHILIPPINES 0000');
+});
+
+test('reads an unlabeled PhilHealth PIN and adjacent name without using the barcode line', () => {
+  const image = [
+    ['Guide to PhilHealth membership', 25, 15, 410],
+    ['PhilHealth', 320, 250, 64, 12], ['00-00001234-5', 206, 298, 102, 12],
+    ['TEST CASTRO, MIRA', 206, 311, 110, 12], ['MARCH 15, 1996 - FEMALE', 206, 323, 130, 12],
+    ['00000012345', 207, 366, 104, 12],
+  ];
+  const fields = readReferenceCard(...image);
+  assert.equal(fields.idType, 'PhilHealth ID');
+  assert.equal(fields.idNumber, '00-00001234-5');
+  assert.equal(fields.printedName, 'TEST CASTRO, MIRA');
+  assert.equal(fields.birthDate, 'MARCH 15, 1996');
+  assert.equal(readReferenceCard(...image.filter(([label]) => label !== '00-00001234-5')).idNumber, null);
+  assert.equal(readReferenceCard(...image, ['00-00004321-5', 206, 385, 102, 12]).idNumber, null);
+});
+
+test('reads the LTO combined name caption and keeps license and agency codes separate', () => {
+  const fields = readReferenceCard(
+    ['LAND TRANSPORTATION OFFICE', 143, 54, 238], ["NON-PROFESSIONAL DRIVER'S LICENSE", 105, 74, 300],
+    ['Last Name, First Name, Middle Name', 185, 104, 200],
+    ['TEST CASTRO, MIRA EXAMPLE', 185, 128, 240],
+    ['Date of Birth', 258, 154, 68], ['1996/03/15', 258, 173, 82],
+    ['License No.', 185, 214, 75], ['Expiration Date', 275, 214, 101], ['Agency Code', 396, 214, 83],
+    ['X01-02-000345', 185, 234, 84], ['2032/03/15', 275, 234, 90], ['X42', 396, 234, 35],
+  );
+  assert.equal(fields.idType, "Driver's License");
+  assert.equal(fields.printedName, 'TEST CASTRO, MIRA EXAMPLE');
+  assert.equal(fields.idNumber, 'X01-02-000345');
+  assert.equal(fields.expiryDate, '2032/03/15');
+  assert.equal(fields.issuingAuthority, 'LAND TRANSPORTATION OFFICE');
+});
+
+test('reads a Postal ID PRN and preserves a printed two-digit year', () => {
+  const image = [
+    ['Philippine Postal Corporation', 120, 25, 200], ['POSTAL IDENTITY CARD', 120, 44, 143],
+    ['First Name, Middle Name, Surname, Suffix', 167, 102, 215],
+    ['MIRA EXAMPLE TEST CASTRO', 165, 121, 235],
+    ['Address', 165, 143, 71], ['999 SAMPLE ROAD', 165, 160, 140],
+    ['BRGY. EXAMPLE', 165, 181, 100], ['0000 SAMPLE CITY', 165, 200, 128],
+    ['Date of Birth', 235, 221, 85], ['15 Mar 96', 235, 241, 72],
+    ['Valid Until', 319, 264, 60], ['16 Mar 28', 319, 283, 68], ['PRN 000000123456 P', 25, 288, 177],
+  ];
+  const fields = readReferenceCard(...image);
+  assert.equal(fields.idType, 'Postal ID');
+  assert.equal(fields.idNumber, '000000123456 P');
+  assert.equal(fields.printedName, 'MIRA EXAMPLE TEST CASTRO');
+  assert.equal(fields.address, '999 SAMPLE ROAD BRGY. EXAMPLE 0000 SAMPLE CITY');
+  assert.equal(fields.birthDate, '15 Mar 96');
+  assert.equal(fields.expiryDate, '16 Mar 28');
+  const unclearCaption = image.filter(([label]) => !/^First Name|^PRN/.test(label));
+  const fallback = readReferenceCard(...unclearCaption, ['PAN 000000123456 P POSTAL', 25, 288, 177]);
+  assert.equal(fallback.printedName, 'MIRA EXAMPLE TEST CASTRO');
+  assert.equal(fallback.idNumber, '000000123456 P');
+});
+
+test('reads national and municipal Senior Citizen ID layouts without filling obscured fields', () => {
+  const national = readReferenceCard(
+    ['NATIONAL COMMISSION OF SENIOR CITIZENS', 235, 60, 370], ['SENIOR CITIZEN ID', 339, 91, 180],
+    ['Apelyido / Surname', 281, 160, 120], ['TEST CASTRO', 281, 180, 109],
+    ['Pangalan / Given Name', 281, 207, 150], ['MIRA', 281, 225, 50],
+    ['Panggitnang Apelyido / Middle Name', 281, 250, 190], ['EXAMPLE', 281, 268, 65],
+    ['ID NUMBER', 765, 364, 89], ['0000001234567890', 714, 386, 177], ['000000', 833, 215, 79],
+  );
+  assert.equal(national.printedName, 'MIRA EXAMPLE TEST CASTRO');
+  assert.equal(national.idType, 'Senior Citizen ID');
+  assert.equal(national.idNumber, '0000001234567890');
+  assert.equal(national.issuingAuthority, 'NATIONAL COMMISSION OF SENIOR CITIZENS');
+  const municipal = readReferenceCard(
+    ['OFFICE OF THE SENIOR CITIZEN AFFAIRS', 180, 69, 345], ['NAME: MIRA EXAMPLE TEST CASTRO', 67, 120, 295],
+    ['ADRESS: I.', 67, 158, 82], ['Gender: FEMALE', 67, 187, 120],
+    ['Date of Birth: MARCH 15, 1956', 67, 222, 225], ['CONTROL NO.', 67, 254, 98],
+    ['14 MAY 2025', 552, 272, 108], ['DATE ISSUED', 548, 292, 115],
+  );
+  assert.equal(municipal.idType, 'Senior Citizen ID');
+  assert.equal(municipal.printedName, 'MIRA EXAMPLE TEST CASTRO');
+  assert.equal(municipal.issueDate, '14 MAY 2025');
+  assert.equal(municipal.address, null);
+  assert.equal(municipal.idNumber, null);
+});
+
 test('reads lease fields and leaves an ambiguous tenant or missing authorization details unavailable', () => {
   const lease = assessRegistrationProof(spans('Contract of Lease', 'Tenant: Mara Santos',
     'Unit Number: 305-B', 'Property address: 12 Fixture Lane', 'Signed on: May 1, 2026',

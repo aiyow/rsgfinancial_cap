@@ -8,6 +8,7 @@ import {
   Calculator,
   ChevronDown,
   CreditCard,
+  Droplets,
   FileText,
   FolderKanban,
   CircleAlert,
@@ -18,7 +19,6 @@ import {
   PanelLeftOpen,
   ScrollText,
   Settings2,
-  Upload,
   UserRound,
   Users,
   WalletCards,
@@ -41,8 +41,7 @@ const navigationByRole = {
     manage: [
       { label: 'User Management', to: '/super-admin/users', icon: Users },
       { label: 'Unit Management', to: '/super-admin/units', icon: Settings2 },
-      { label: 'Occupancy History', to: '/super-admin/occupancy-history', icon: Building2 },
-      { label: 'Upload Water History', to: '/super-admin/history-import', icon: Upload },
+      { label: 'Water Forecast Data', to: '/super-admin/forecast-data', icon: Droplets },
     ],
   },
   ADMIN: {
@@ -58,6 +57,7 @@ const navigationByRole = {
     manage: [
       { label: 'Registration Requests', to: '/admin/registration-requests', icon: Users },
       { label: 'Resident Records', to: '/admin/resident-records', icon: UserRound },
+      { label: 'Water Forecast Data', to: '/admin/forecast-data', icon: Droplets },
       { label: 'SOA Template', to: '/admin/soa-template', icon: BookOpen },
       { label: 'Notifications', to: '/notifications', icon: Bell },
     ],

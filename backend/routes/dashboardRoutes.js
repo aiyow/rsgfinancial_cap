@@ -50,17 +50,16 @@ router.get("/overview", async (req, res, next) => {
               AND status IN ('OPEN', 'VIEWED') AND priority = 'HIGH') AS "highPriorityRecommendations"`,
       ),
       pool.query(
-        `WITH recent_periods AS (
+        `WITH billing_history AS (
            SELECT id, period_start FROM billing_periods
            WHERE period_type = 'LIVE_BILLING' AND status IN ('FORWARDED', 'CLOSED')
-           ORDER BY period_start DESC LIMIT 6
          ), bill_balances AS (
            SELECT b.id, b.billing_period_id,
              ${billTotalSql} AS billed, ${billAppliedSql} AS collected
            FROM unit_bills b
            JOIN billing_periods p ON p.id = b.billing_period_id
            WHERE p.period_type = 'LIVE_BILLING' AND p.status IN ('FORWARDED', 'CLOSED')
-             AND b.billing_period_id IN (SELECT id FROM recent_periods)
+             AND b.billing_period_id IN (SELECT id FROM billing_history)
          ), bill_totals AS (
            SELECT billing_period_id, SUM(billed) AS billed, SUM(collected) AS collected
            FROM bill_balances
@@ -68,12 +67,12 @@ router.get("/overview", async (req, res, next) => {
          ), consumption AS (
            SELECT m.billing_period_id,
              COALESCE(SUM(m.current_reading - m.previous_reading) FILTER (WHERE m.validation_status = 'VALID'), 0) AS consumption
-           FROM meter_readings m WHERE m.billing_period_id IN (SELECT id FROM recent_periods)
+           FROM meter_readings m WHERE m.billing_period_id IN (SELECT id FROM billing_history)
            GROUP BY m.billing_period_id
          )
          SELECT p.period_start AS month, COALESCE(b.billed, 0) AS billed,
            COALESCE(b.collected, 0) AS collected, COALESCE(c.consumption, 0) AS consumption
-         FROM recent_periods p LEFT JOIN bill_totals b ON b.billing_period_id = p.id
+         FROM billing_history p LEFT JOIN bill_totals b ON b.billing_period_id = p.id
          LEFT JOIN consumption c ON c.billing_period_id = p.id
          ORDER BY p.period_start`,
       ),

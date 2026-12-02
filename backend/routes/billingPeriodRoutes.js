@@ -16,7 +16,7 @@ import {
   applyUnitCreditToOpenBills,
   ensurePaymentLedgerSchema,
 } from "../services/payments.js";
-import { ensureSoaTemplate } from "../services/soa.js";
+import { ensureSoaTemplate, loadForwardedSoaBatch, loadSoaLogo, renderSoaBatchPdf } from "../services/soa.js";
 import { normalizeSpreadsheetNamespaces } from "../services/spreadsheets.js";
 import { writeAuditLog, auditBatchRecords, auditReadings, changedAuditRecords } from "../services/audit.js";
 import { deliverSoaEmailNotifications } from "../services/email.js";
@@ -25,6 +25,7 @@ import { createUserNotifications } from "../services/notifications.js";
 import { assignmentBillAccessSql } from "../services/residentAccess.js";
 
 const router = express.Router();
+const soaUnitOrder = new Intl.Collator("en-PH", { numeric: true, sensitivity: "base" });
 const dateSchema = z.string().refine(isBillingDate, "Choose a valid date in YYYY-MM-DD format.");
 const createPeriodSchema = z.object({
   periodStart: dateSchema,
@@ -120,10 +121,35 @@ async function getPreviousReadings(client, periodStart) {
 
 router.use(requireAuth);
 
+router.get("/:id/soa-units", allowRoles("ADMIN"), requireId, async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT b.id, b.unit_number_snapshot AS "unitNumber"
+       FROM unit_bills b JOIN billing_periods p ON p.id = b.billing_period_id
+       WHERE p.id = $1 AND p.period_type = 'LIVE_BILLING' AND p.status IN ('FORWARDED', 'CLOSED')
+       ORDER BY b.id`,
+      [req.resourceId],
+    );
+    return res.set("Cache-Control", "private, no-store")
+      .json({ units: rows.sort((left, right) => soaUnitOrder.compare(left.unitNumber, right.unitNumber)) });
+  } catch (error) { return next(error); }
+});
+
+router.get("/:id/soa-batch.pdf", allowRoles("ADMIN"), requireId, async (req, res, next) => {
+  res.set({ "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" });
+  try {
+    const batch = await loadForwardedSoaBatch(pool, req.resourceId);
+    if (!batch) return res.status(404).json({ message: "No statements are available for this forwarded batch." });
+    const logo = await loadSoaLogo(batch.logoId);
+    const pdf = await renderSoaBatchPdf(batch.bills, `Batch ${req.resourceId}`, logo);
+    return res.attachment(`billing-batch-${req.resourceId}.pdf`).send(pdf);
+  } catch (error) { return next(error); }
+});
+
 router.get("/", allowRoles("ADMIN", "COLLECTOR"), async (req, res, next) => {
   try {
-    const result = req.user.role === "ADMIN"
-      ? await pool.query(
+    if (req.user.role === "ADMIN") {
+      const result = await pool.query(
         `SELECT ${periodColumns}, counts."soaCount", counts."unpublishedSoaCount"
          FROM billing_periods
          CROSS JOIN LATERAL (
@@ -134,9 +160,16 @@ router.get("/", allowRoles("ADMIN", "COLLECTOR"), async (req, res, next) => {
          ) counts
          WHERE period_type = 'LIVE_BILLING' AND status IN ('FORWARDED', 'CLOSED')
          ORDER BY period_start DESC`,
-      )
-      : await pool.query(`SELECT ${periodColumns} FROM billing_periods WHERE period_type = 'LIVE_BILLING' ORDER BY period_start DESC`);
-    return res.json({ periods: result.rows });
+      );
+      return res.json({ periods: result.rows });
+    }
+
+    const [batches, history] = await Promise.all([
+      pool.query(`SELECT ${periodColumns} FROM billing_periods WHERE period_type = 'LIVE_BILLING' ORDER BY period_start DESC`),
+      pool.query(`SELECT TO_CHAR(MAX(period_start), 'YYYY-MM') AS "latestHistoryMonth"
+        FROM billing_periods WHERE period_type = 'HISTORICAL_ANALYTICS'`),
+    ]);
+    return res.json({ periods: batches.rows, latestHistoryMonth: history.rows[0].latestHistoryMonth });
   } catch (error) { return next(error); }
 });
 

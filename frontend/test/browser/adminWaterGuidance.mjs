@@ -4,7 +4,8 @@ import { mkdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { buildAdminWaterGuidance } from "../../../backend/services/analytics.js";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const output = fileURLToPath(new URL('../../../artifacts/admin-water-guidance/', import.meta.url))
+const output = process.env.TEST_OUTPUT_DIR || fileURLToPath(new URL('../../../artifacts/admin-water-guidance/', import.meta.url))
+const base = process.env.TEST_BASE_URL || 'http://127.0.0.1:5173'
 await mkdir(output, { recursive: true })
 const source = { id: 5, periodStart: '2026-10-05', periodEnd: '2026-11-05', periodType: 'HISTORICAL_ANALYTICS', waterRate: 23 }
 const units = [{ id: 1, occupancyStatus: 'OCCUPIED' }, { id: 2, occupancyStatus: 'VACANT' }, { id: 3, occupancyStatus: 'OCCUPIED' }]
@@ -31,7 +32,7 @@ try {
       })
       const page = await context.newPage(), errors = []
       page.on('pageerror', error => errors.push(error.message))
-      await page.goto('http://127.0.0.1:5173/admin/dashboard')
+      await page.goto(base + '/admin/dashboard')
       const section = page.getByRole('region', { name: 'Recommended admin actions' })
       await section.waitFor()
       const waterCard = page.locator('.collector-chart-panel').filter({ has: page.getByRole('heading', { name: 'Historical vs Projected Water Bill', exact: true }) })
@@ -59,8 +60,10 @@ try {
       } else if (scenario === 'no-data') assert.match(initialText, /No eligible actual billing month/)
       else if (scenario === 'no-forecasts') assert.match(initialText, /No units have both a ready forecast/)
       else { assert.match(initialText, /percentage change is unavailable/); assert.ok(!initialText.includes('%')) }
-      await waterCard.getByRole('button', { name: '6 months', exact: true }).click()
-      await waterCard.getByRole('option', { name: '2 months', exact: true }).click()
+      const range = waterCard.getByRole('combobox', { name: 'Water bill chart range', exact: true })
+      assert.equal(await range.inputValue(), '12')
+      assert.equal(await range.locator('option[value="24"]').count(), 0)
+      await range.selectOption('3')
       assert.equal(await section.innerText(), initialText, 'Range selection cannot change the guidance period')
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'No horizontal overflow')
       assert.deepEqual(errors, [])
@@ -82,8 +85,10 @@ try {
     const path = new URL(route.request().url()).pathname
     return route.fulfill({ json: path === '/api/auth/me' ? { user } : path === '/api/analytics/overview' ? { adminWaterGuidance: cases[0][1], chartSeries: [] } : { metrics: {}, notifications: [], unreadCount: 0 } })
   })
-  const page = await context.newPage(); await page.goto('http://127.0.0.1:5173/collector/dashboard')
+  const page = await context.newPage(); await page.goto(base + '/collector/dashboard')
   await page.getByRole('heading', { name: 'Historical vs Projected Water Bill', exact: true }).waitFor()
+  await page.getByRole('combobox', { name: 'Water bill chart range', exact: true }).selectOption('ALL')
+  await page.getByRole('combobox', { name: 'Billing trend range', exact: true }).selectOption('ALL')
   assert.equal(await page.getByRole('region', { name: 'Recommended admin actions' }).count(), 0)
   await context.close()
   console.log('Collector: Admin guidance is hidden')

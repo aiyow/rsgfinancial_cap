@@ -72,8 +72,8 @@ export async function readForecastMonitoring(db, effectiveBaseline) {
     COUNT(*)::int AS "entryCount",
     COUNT(DISTINCT CASE WHEN lower(name) LIKE '%eid%' AND lower(name) LIKE '%fitr%' THEN 'fitr'
       WHEN lower(name) LIKE '%eid%' AND lower(name) LIKE '%adha%' THEN 'adha' END)::int AS "eidDates"
-    FROM (SELECT DISTINCT ON (calendar_key) date,name FROM holiday_calendar
-    ORDER BY calendar_key,known_at DESC,id DESC) latest WHERE EXTRACT(YEAR FROM date)=$1`, [year]);
+    FROM (SELECT DISTINCT ON (calendar_key) date,name,COALESCE((to_jsonb(event)->>'is_deleted')::boolean,FALSE) AS deleted
+    FROM holiday_calendar event ORDER BY calendar_key,known_at DESC,id DESC) latest WHERE EXTRACT(YEAR FROM date)=$1 AND NOT deleted`, [year]);
   const weather = await loadWeatherStatus(db);
   const occupancy = await occupancyQuality(db, today, effectiveBaseline);
   return { latest: latest ?? null, quality: { ...occupancy, weather,

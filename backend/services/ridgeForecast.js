@@ -28,7 +28,7 @@ export function forecastCutover(env = process.env) {
 }
 
 export function ridgeCycleMonthLabel(env = process.env) {
-  const label = env.RIDGE_FORECAST_CYCLE_MONTH_LABEL;
+  const label = env.RIDGE_FORECAST_CYCLE_MONTH_LABEL ?? 'closing';
   return cycleMonthLabels.has(label) ? label : null;
 }
 
@@ -246,11 +246,13 @@ export function explainRidge(features, models, explain = true) {
         usable = false;
         break;
       }
-      const standardized = (value - term.mean) / term.scale;
+      const input = model.logScale ? Math.log1p(value) : value;
+      const standardized = (input - term.mean) / term.scale;
       const contribution = standardized * term.coefficient;
       prediction += contribution;
       if (explain) contributions.push({ name: term.name, value, standardized, coefficient: term.coefficient, contribution });
     }
+    if (model.logScale) prediction = Math.expm1(prediction);
     if (model.dailyRate) prediction *= features.cycle_days;
     if (usable && Number.isFinite(prediction)) return {
       prediction: Math.max(0, prediction), model, contributions, multiplier: model.dailyRate ? features.cycle_days : 1,

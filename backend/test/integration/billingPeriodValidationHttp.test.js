@@ -15,7 +15,9 @@ test('draft creation and partial edits enforce rates and calendar date boundarie
   assert.match(schema, /^codex_billing_policy_[a-f0-9]{32}$/);
   const url = process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL) : null;
   if (url) url.hostname = url.hostname.replace('-pooler.', '.');
-  const fixtures = new pg.Pool({ ...(url ? { connectionString: url.toString(), ssl: pool.options.ssl } : pool.options), options: `-c search_path=${schema}`, connectionTimeoutMillis: 10000, max: 5 });
+  const connection = url ? { connectionString: url.toString(), ssl: pool.options.ssl }
+    : { ...pool.options, password: pool.options.password };
+  const fixtures = new pg.Pool({ ...connection, options: `-c search_path=${schema}`, connectionTimeoutMillis: 10000, max: 5 });
   const setup = await fixtures.connect();
   const original = { query: pool.query, connect: pool.connect, secret: process.env.JWT_SECRET };
   let created = false, server;
@@ -104,6 +106,25 @@ test('draft creation and partial edits enforce rates and calendar date boundarie
       assert.deepEqual(pair.map(result => result.status).sort(), [200, 400]);
       const stored = await row(id);
       assert.deepEqual(billingPeriodErrors({ ...valid, periodStart: stored.period_start, periodEnd: stored.period_end, dueDate: stored.due_date }), {});
+    });
+    await t.test('collector gets the latest uploaded history month alongside live batches', async () => {
+      const list = async () => {
+        const token = jwt.sign({ id: 1, authVersion: 0 }, process.env.JWT_SECRET);
+        const response = await fetch(`http://127.0.0.1:${server.address().port}/api/billing-periods`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        assert.equal(response.status, 200);
+        return response.json();
+      };
+      const before = await list();
+      assert.equal(before.latestHistoryMonth, null);
+      await setup.query(`INSERT INTO billing_periods
+        (period_start, period_end, due_date, water_rate_per_cubic_m, association_dues_rate_per_sqm, period_type, status, created_by)
+        VALUES ('2026-10-01','2026-10-31','2026-10-31',23,0,'HISTORICAL_ANALYTICS','CLOSED',1),
+          ('2026-11-01','2026-11-30','2026-11-30',23,0,'HISTORICAL_ANALYTICS','CLOSED',1)`);
+      const after = await list();
+      assert.equal(after.latestHistoryMonth, '2026-11');
+      assert.deepEqual(after.periods, before.periods);
     });
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));

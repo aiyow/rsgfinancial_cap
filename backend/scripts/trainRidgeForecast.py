@@ -15,7 +15,8 @@ MIN_VALIDATION = 3
 HOLDOUT = 3
 CORE = ("lag_1", "mean_3")
 ADDITIONS = (("area",), ("lag_2",), ("unitId",), ("lag_12",), ("cycle_length",),
-             ("median_6",), ("month_sin", "month_cos"), ("occupied_fraction",), ("average_residents",))
+             ("median_6",), ("month_sin", "month_cos"), ("occupied_fraction",), ("average_residents",),
+             ("academic_break_days",))
 RATE_FIELDS = {"lag_1", "mean_3", "lag_2", "lag_12", "median_6"}
 ALPHAS = (0.01, 0.1, 1, 10, 100)
 PREVIEW_MIN_TARGET_MONTHS = 3
