@@ -505,3 +505,4 @@ npm run build
 ```
 
 When all commands pass, the code is ready to push. Database content and uploaded receipts remain local and must be transferred separately only when explicitly authorized.
+For hosted document scanning, see [Set up the private ClamAV scanner on Render](docs/RENDER_CLAMAV.md).

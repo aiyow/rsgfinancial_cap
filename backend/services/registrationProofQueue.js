@@ -27,10 +27,17 @@ export async function processRegistrationProof(database = pool) {
     status = 'CLEAN';
   } catch (error) {
     if (error.status !== 400) {
+      const retrySeconds = Math.min(300, 15 * 2 ** (proof.proof_scan_attempts - 1));
       await database.query(`UPDATE resident_registration_requests SET proof_scan_lease=NULL,
         proof_scan_after=NOW()+make_interval(secs=>$3)
         WHERE id=$1 AND proof_scan_lease=$2 AND status='PENDING' AND proof_scan_status='PENDING'`,
-      [proof.request_id, lease, Math.min(300, 15 * 2 ** (proof.proof_scan_attempts - 1))]);
+      [proof.request_id, lease, retrySeconds]);
+      console.warn('Registration proof scan deferred', {
+        requestId: proof.request_id,
+        attempt: proof.proof_scan_attempts,
+        retrySeconds,
+        code: error.code || error.name,
+      });
       return true;
     }
     status = 'FAILED';

@@ -212,12 +212,13 @@ export async function saveRegistrationProof(client, requestId, userId, { bytes, 
 }
 
 export function decryptRegistrationProof(proof) {
+  const key = proofKey();
   try {
-    const decipher = createDecipheriv('aes-256-gcm', proofKey(), proof.iv);
+    const decipher = createDecipheriv('aes-256-gcm', key, proof.iv);
     decipher.setAAD(associatedData(proof.request_id, proof.user_id, proof.proof_type, proof.mime_type));
     decipher.setAuthTag(proof.auth_tag);
     return Buffer.concat([decipher.update(proof.ciphertext), decipher.final()]);
   } catch {
-    throw unavailable();
+    throw unavailable('REGISTRATION_PROOF_DECRYPT_FAILED');
   }
 }
