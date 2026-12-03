@@ -56,6 +56,15 @@ test('proofs are content-validated and encrypted, with a private scanner require
   await assert.rejects(validate('sample.png', image), { status: 400 });
   scanner.reply('service error');
   await assert.rejects(validate('sample.png', image), { status: 503, code: 'REGISTRATION_CLAMD_UNAVAILABLE' });
+  const previousScanSetting = process.env.REGISTRATION_CLAMD_SCAN_ENABLED;
+  process.env.REGISTRATION_CLAMD_SCAN_ENABLED = 'false';
+  try {
+    assert.equal((await validate('sample.png', image)).mime, 'image/png');
+    await assert.rejects(validate('sample.png', Buffer.from('invalid image')), { status: 400 });
+  } finally {
+    if (previousScanSetting === undefined) delete process.env.REGISTRATION_CLAMD_SCAN_ENABLED;
+    else process.env.REGISTRATION_CLAMD_SCAN_ENABLED = previousScanSetting;
+  }
   scanner.reply('OK');
 
   await t.test('qpdf validates a real PDF and refuses damaged PDFs', { skip: !process.env.QPDF_PATH }, async () => {

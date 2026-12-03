@@ -174,7 +174,7 @@ export async function prepareRegistrationProof(file, proofType) {
   const proof = quarantineRegistrationProof(file, proofType);
   const { bytes: buffer, mime } = proof;
   proofKey().fill(0);
-  await scanProof(buffer);
+  if (process.env.REGISTRATION_CLAMD_SCAN_ENABLED !== 'false') await scanProof(buffer);
   if (mime === 'application/pdf') {
     await validatePdf(buffer);
     return proof;
