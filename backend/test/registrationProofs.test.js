@@ -6,14 +6,13 @@ import PDFDocument from 'pdfkit';
 import sharp from 'sharp';
 import '../config/db.js';
 import { decryptRegistrationProof, prepareRegistrationProof, saveRegistrationProof } from '../services/registrationProofs.js';
-import { mockProofScanner, syntheticProof } from './fixtures/registrationProof.js';
+import { syntheticProof } from './fixtures/registrationProof.js';
 
-test('proofs are content-validated and encrypted, with a private scanner required', async t => {
-  const scanner = await mockProofScanner();
-  const previous = Object.fromEntries(Object.keys(scanner.configure).map(key => [key, process.env[key]]));
-  Object.assign(process.env, scanner.configure);
-  t.after(async () => {
-    await scanner.close();
+test('proofs are content-validated and encrypted without an external scanner', async t => {
+  const config = { REGISTRATION_PROOF_KEY: "39".repeat(32) };
+  const previous = Object.fromEntries(Object.keys(config).map(key => [key, process.env[key]]));
+  Object.assign(process.env, config);
+  t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -23,7 +22,7 @@ test('proofs are content-validated and encrypted, with a private scanner require
   const image = await syntheticProof();
   delete process.env.REGISTRATION_PROOF_KEY;
   await assert.rejects(validate('sample.png', image), { status: 503, code: 'REGISTRATION_PROOF_KEY_INVALID' });
-  Object.assign(process.env, scanner.configure);
+  Object.assign(process.env, config);
   const approved = await validate('sample.PNG', image, 'ID');
   assert.equal(approved.mime, 'image/png');
   const jpeg = await sharp(image).jpeg().toBuffer();
@@ -51,21 +50,6 @@ test('proofs are content-validated and encrypted, with a private scanner require
   assert.notDeepEqual(row.ciphertext, approved.bytes);
   assert.deepEqual(decryptRegistrationProof(row), approved.bytes);
   assert.throws(() => decryptRegistrationProof({ ...row, user_id: 3 }), { status: 503 });
-
-  scanner.reply('fixture FOUND');
-  await assert.rejects(validate('sample.png', image), { status: 400 });
-  scanner.reply('service error');
-  await assert.rejects(validate('sample.png', image), { status: 503, code: 'REGISTRATION_CLAMD_UNAVAILABLE' });
-  const previousScanSetting = process.env.REGISTRATION_CLAMD_SCAN_ENABLED;
-  process.env.REGISTRATION_CLAMD_SCAN_ENABLED = 'false';
-  try {
-    assert.equal((await validate('sample.png', image)).mime, 'image/png');
-    await assert.rejects(validate('sample.png', Buffer.from('invalid image')), { status: 400 });
-  } finally {
-    if (previousScanSetting === undefined) delete process.env.REGISTRATION_CLAMD_SCAN_ENABLED;
-    else process.env.REGISTRATION_CLAMD_SCAN_ENABLED = previousScanSetting;
-  }
-  scanner.reply('OK');
 
   await t.test('qpdf validates a real PDF and refuses damaged PDFs', { skip: !process.env.QPDF_PATH }, async () => {
     const doc = new PDFDocument();

@@ -191,7 +191,6 @@ test('registration review and Super Admin capabilities work against the migrated
     assert.equal((await request('auth/register', null, 'POST', withProof(fields))).status, 400);
     assert.equal((await request('auth/register', null, 'POST', withProof(fields, proofImage, 'sample.jpg'))).status, 400);
     assert.equal((await request('auth/register', null, 'POST', withProof(fields, Buffer.alloc(5 * 1024 * 1024 + 1)))).status, 413);
-    scanner.reply('service error');
     assert.equal((await query('SELECT COUNT(*)::int AS count FROM resident_registration_proofs')).rows[0].count, 0);
     assert.equal((await query('SELECT 1 FROM users WHERE id=$1', [legacy.userId])).rows.length, 0);
     const reapplied = await request('auth/register', null, 'POST', withProof(fields, proofImage));
@@ -210,13 +209,13 @@ test('registration review and Super Admin capabilities work against the migrated
     assert.equal((await request(proofPath)).status, 401);
     assert.equal((await request(proofPath, 1)).status, 404);
     assert.equal((await request(`registration-requests/${renewed.id}/approve`, 1, 'POST', { ...choice, proofReviewed: true })).status, 409);
-    scanner.reply('service error');
+    process.env.REGISTRATION_PROOF_KEY = '40'.repeat(32);
     assert.equal(await processRegistrationProof(), true);
     assert.equal(await processRegistrationProof(), false);
     assert.equal((await request('registration-requests', 1)).body.requests[0].proofScanStatus, 'PENDING');
     assert.equal((await request(proofPath, 1)).status, 404);
     await query('UPDATE resident_registration_requests SET proof_scan_after=NOW() WHERE id=$1', [renewed.id]);
-    scanner.reply('OK');
+    Object.assign(process.env, scanner.configure);
     assert.equal(await processRegistrationProof(), true);
     assert.equal((await request('registration-requests', 1)).body.requests[0].proofScanStatus, 'CLEAN');
     const downloaded = await request(proofPath, 1);
@@ -258,17 +257,16 @@ test('registration review and Super Admin capabilities work against the migrated
     assert.equal((await request(proofPath, 1)).status, 404);
     assert.equal((await query('SELECT COUNT(*)::int AS count FROM resident_registration_proofs')).rows[0].count, 0);
     await query('DELETE FROM registration_rate_limits');
-    async function submitFreshProof() {
+    async function submitFreshProof(bytes = proofImage) {
       const sent = await request('auth/register/send-otp', null, 'POST', { email: legacy.email });
       assert.equal(sent.status, 200);
       const grant = await request('auth/register/verify-otp', null, 'POST', {
         email: legacy.email, challengeId: sent.body.challengeId, otp: mail.at(-1).text.match(/\b\d{6}\b/)[0],
       });
       assert.equal(grant.status, 200);
-      assert.equal((await request('auth/register', null, 'POST', withProof({ ...fields, registrationToken: grant.body.registrationToken }, proofImage))).status, 201);
+      assert.equal((await request('auth/register', null, 'POST', withProof({ ...fields, registrationToken: grant.body.registrationToken }, bytes))).status, 201);
     }
-    await submitFreshProof();
-    scanner.reply('Fixture FOUND');
+    await submitFreshProof(proofImage.subarray(0, 24));
     assert.equal(await processRegistrationProof(), true);
     const failed = (await request('registration-requests', 1)).body.requests[0];
     assert.equal(failed.proofScanStatus, 'FAILED');
@@ -276,7 +274,6 @@ test('registration review and Super Admin capabilities work against the migrated
     assert.equal((await request(`registration-requests/${failed.id}/approve`, 1, 'POST', { unitId: 10, relationshipType: 'TENANT', proofReviewed: true })).status, 409);
     assert.equal((await request(`registration-requests/${failed.id}/reject`, 1, 'POST', { reason: 'File failed verification' })).status, 200);
     await submitFreshProof();
-    scanner.reply('OK');
     const awaitingProofScan = (await request('registration-requests', 1)).body.requests[0];
     const ocrPath = 'registration-requests/' + awaitingProofScan.id + '/proof/ocr';
     assert.equal((await request(ocrPath, 1, 'POST')).status, 404);

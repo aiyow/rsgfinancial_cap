@@ -26,10 +26,6 @@ services:
         sync: false
       - key: REGISTRATION_PROOF_KEY
         sync: false
-      - key: REGISTRATION_CLAMD_HOST
-        sync: false
-      - key: REGISTRATION_CLAMD_PORT
-        sync: false
       - key: REGISTRATION_PRIVACY_CONTROLLER
         sync: false
       - key: REGISTRATION_PRIVACY_CONTACT

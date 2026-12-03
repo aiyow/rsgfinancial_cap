@@ -1,6 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises';
-import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import JSZip from 'jszip';
@@ -24,43 +23,6 @@ function proofKey() {
   const key = process.env.REGISTRATION_PROOF_KEY;
   if (!/^[0-9a-f]{64}$/i.test(key ?? '')) throw unavailable('REGISTRATION_PROOF_KEY_INVALID');
   return Buffer.from(key, 'hex');
-}
-
-function scanProof(buffer) {
-  const host = process.env.REGISTRATION_CLAMD_HOST?.trim() || '127.0.0.1';
-  const port = Number(process.env.REGISTRATION_CLAMD_PORT || 3310);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw unavailable('REGISTRATION_CLAMD_PORT_INVALID');
-  const scannerUnavailable = () => unavailable('REGISTRATION_CLAMD_UNAVAILABLE');
-  return new Promise((resolve, reject) => {
-    const socket = createConnection({ host, port });
-    const timer = setTimeout(() => finish(scannerUnavailable()), 15000);
-    let reply = '';
-    function finish(error) {
-      clearTimeout(timer);
-      socket.destroy();
-      if (error) reject(error);
-      else resolve();
-    }
-    socket.once('connect', () => {
-      const size = Buffer.alloc(4);
-      size.writeUInt32BE(buffer.length);
-      socket.write('zINSTREAM\0');
-      socket.write(size);
-      socket.write(buffer);
-      socket.write(Buffer.alloc(4));
-    });
-    socket.on('data', chunk => {
-      reply += chunk.toString('utf8');
-      if (reply.length > 1024) finish(scannerUnavailable());
-      else if (reply.includes('\0')) {
-        if (reply === 'stream: OK\0') finish();
-        else if (reply.endsWith(' FOUND\0')) finish(invalid('The file failed the safety check. Choose another file.'));
-        else finish(scannerUnavailable());
-      }
-    });
-    socket.once('error', () => finish(scannerUnavailable()));
-    socket.once('close', () => finish(scannerUnavailable()));
-  });
 }
 
 async function validatePdf(buffer) {
@@ -174,7 +136,6 @@ export async function prepareRegistrationProof(file, proofType) {
   const proof = quarantineRegistrationProof(file, proofType);
   const { bytes: buffer, mime } = proof;
   proofKey().fill(0);
-  if (process.env.REGISTRATION_CLAMD_SCAN_ENABLED !== 'false') await scanProof(buffer);
   if (mime === 'application/pdf') {
     await validatePdf(buffer);
     return proof;

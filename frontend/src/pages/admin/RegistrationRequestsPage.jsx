@@ -327,7 +327,7 @@ function RegistrationReview({ request, units, token, busy, error, onSave, onDism
 
         <section aria-label="Verification proof" className="rounded-xl border border-[var(--border)] bg-[var(--app-bg)] p-3.5">
           {request.proofScanStatus === 'PENDING' ? <p role="status" className="flex items-center gap-2 text-sm text-amber-900">
-            <RefreshCw size={15} aria-hidden="true" className="motion-safe:animate-spin" /> Proof scan pending
+            <RefreshCw size={15} aria-hidden="true" className="motion-safe:animate-spin" /> Preparing uploaded proof
           </p> : request.proofScanStatus === 'FAILED' ? <p role="alert" className="text-sm text-red-800">
             The file failed verification. Reject the request so the resident can reapply.
           </p> : <ResidentProof requestId={request.id} proofType={request.proofType} mimeType={request.proofMimeType}

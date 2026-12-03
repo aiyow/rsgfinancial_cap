@@ -27,7 +27,7 @@ Run `npm run accounts:migrate-resident-invitations` from `backend` before releas
 
 Before release, have the condo privacy lead approve the registration notice, collection basis, and retention policy. Set `REGISTRATION_PRIVACY_CONTROLLER` and `REGISTRATION_PRIVACY_CONTACT` to the approved condo name and privacy contact. Update the notice version in `backend/services/registrationPrivacy.js` whenever the approved notice changes.
 
-Set `REGISTRATION_PROOF_KEY` to a securely generated 32-byte random key encoded as 64 hex characters. Keep it stable across deployments and back it up separately from PostgreSQL. Existing files cannot be read with a different key. Run ClamAV with current signatures on a private network accessible only to the backend. Set `REGISTRATION_CLAMD_HOST` and `REGISTRATION_CLAMD_PORT`, a `StreamMaxLength` of at least 5 MiB, and enable `AlertExceedsMax` and `AlertEncrypted`. Never expose the scanner port publicly. The backend also uses its existing qpdf installation to validate PDFs.
+Set `REGISTRATION_PROOF_KEY` to a securely generated 32-byte random key encoded as 64 hex characters. Keep it stable across deployments and back it up separately from PostgreSQL. Existing files cannot be read with a different key. The backend also uses its existing qpdf installation to validate PDFs.
 
 From `backend`, run `npm run accounts:migrate-registration-proofs` after the registration request and invitation migrations, then run `npm run accounts:proof-preflight`. Test signup and proof review with synthetic files before accepting real documents. Deploy the matching backend and frontend together. New uploads stay in encrypted quarantine while the backend scans them. Admin can view and approve proof after a clean scan. Scanner outages leave applications queued for retry, and failed proofs are deleted. For new approvals from Registration Requests, the assignment starts on the approval date in Asia/Manila.
 
@@ -505,4 +505,3 @@ npm run build
 ```
 
 When all commands pass, the code is ready to push. Database content and uploaded receipts remain local and must be transferred separately only when explicitly authorized.
-For hosted document scanning, see [Set up the private ClamAV scanner on Render](docs/RENDER_CLAMAV.md).
