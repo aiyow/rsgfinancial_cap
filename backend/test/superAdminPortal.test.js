@@ -285,11 +285,14 @@ test('registration review and Super Admin capabilities work against the migrated
     const mockRead = t.mock.method(registrationProofOcr, 'read', async () => ({
       proofType: 'ID', fields: { printedName: 'Synthetic OCR Display', idNumber: null },
     }));
+    const mockWarm = t.mock.method(registrationProofOcr, 'warm', () => {});
     assert.equal(await processRegistrationProof(), true);
+    mockWarm.mock.resetCalls();
     const fresh = (await request('registration-requests', 1)).body.requests[0];
     assert.equal(fresh.proofOcrAvailable, true);
-    assert.equal(mockRead.mock.callCount(), 1);
-    assert.equal(String(mockRead.mock.calls[0].arguments[0]), String(fresh.id));
+    assert.equal(mockWarm.mock.callCount(), 1);
+    assert.equal(String(mockWarm.mock.calls[0].arguments[0]), String(fresh.id));
+    assert.equal(mockRead.mock.callCount(), 0);
     const extracted = await request(ocrPath, 1, 'POST');
     assert.equal(extracted.headers.get('cache-control'), 'private, no-store');
     assert.equal(extracted.status, 200);
@@ -298,6 +301,7 @@ test('registration review and Super Admin capabilities work against the migrated
     assert.equal(access.length, 1);
     assert.equal(JSON.stringify(access).includes('Synthetic OCR Display'), false);
     mockRead.mock.restore();
+    mockWarm.mock.restore();
     const assign = { relationshipType: 'TENANT', unitId: 10 };
     assert.equal((await request(`registration-requests/${fresh.id}/approve`, 1, 'POST', assign)).status, 400);
     assert.equal((await request(`registration-requests/${fresh.id}/approve`, 1, 'POST', { ...assign, proofReviewed: true })).status, 200);

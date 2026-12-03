@@ -7,7 +7,7 @@ import { lockRegistrationEmail, normalizeEmailIdentity } from '../services/accou
 import { writeAuditLog } from '../services/audit.js';
 import { assignRegistrationUnit, registrationConflict as conflict, residentAssignmentFields } from '../services/residentRegistration.js';
 import { decryptRegistrationProof, PROOF_EXTENSIONS } from '../services/registrationProofs.js';
-import { isRegistrationProofOcrImage, registrationProofOcr, registrationProofOcrEnabled } from '../services/registrationProofOcr.js';
+import { isRegistrationProofOcrImage, registrationProofOcr, registrationProofOcrEnabled, warmRegistrationProofOcr } from '../services/registrationProofOcr.js';
 import { manilaTodaySql } from '../services/residentAccess.js';
 
 const router = express.Router();
@@ -37,10 +37,14 @@ router.get('/', async (req, res, next) => {
       WHERE r.status='PENDING' AND u.role='RESIDENT' AND u.approval_status='PENDING'
       ORDER BY r.submitted_at, r.id`);
     const ocrEnabled = registrationProofOcrEnabled();
-    return res.json({ requests: rows.map(row => ({
+    const requests = rows.map(row => ({
       ...row,
       proofOcrAvailable: ocrEnabled && row.proofScanStatus === 'CLEAN' && isRegistrationProofOcrImage(row.proofMimeType),
-    })) });
+    }));
+    for (const request of requests) {
+      if (request.proofOcrAvailable) warmRegistrationProofOcr(request.id, request.proofMimeType);
+    }
+    return res.json({ requests });
   } catch (error) {
     return next(error);
   }

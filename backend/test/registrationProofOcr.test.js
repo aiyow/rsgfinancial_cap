@@ -336,6 +336,25 @@ test('shares an in-flight job, limits other requests, and discards a result afte
   assert.ok(decrypted.every(byte => byte === 0));
 });
 
+test('prepares multiple proofs in the background and reuses the results on demand', async () => {
+  const scanned = [];
+  const ocr = createRegistrationProofOcr({
+    findProof: async id => ({ revision: id, mime_type: 'image/png', proof_type: 'ID', bytes: Buffer.from(id) }),
+    decrypt: proof => proof.bytes,
+    extract: async bytes => {
+      scanned.push(bytes.toString());
+      return { name: 'Synthetic Test' };
+    },
+  });
+  ocr.warm(1);
+  ocr.warm(2);
+  ocr.warm(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(scanned, ['1', '2']);
+  assert.deepEqual((await ocr.read(2)).fields, { name: 'Synthetic Test' });
+  assert.deepEqual(scanned, ['1', '2']);
+});
+
 test('keeps a bounded cache, expires entries, retries errors, and rechecks eligibility before serving', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const proofs = new Map([['1', proof('1')], ['2', proof('2')]]);

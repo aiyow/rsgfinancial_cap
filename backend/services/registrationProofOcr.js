@@ -30,7 +30,9 @@ export function createRegistrationProofOcr({
   ttlMs = RESULT_TTL_MS, maxResults = MAX_RESULTS,
 } = {}) {
   const results = new Map();
+  const warming = new Set();
   let active;
+  let draining = false;
 
   function remove(id) {
     clearTimeout(results.get(id)?.timer);
@@ -39,6 +41,7 @@ export function createRegistrationProofOcr({
 
   function forget(requestId) {
     const id = String(requestId);
+    warming.delete(id);
     remove(id);
     if (active?.id === id) active.discard = true;
   }
@@ -94,13 +97,39 @@ export function createRegistrationProofOcr({
     return job.promise;
   }
 
-  return { read, forget, requireImage };
+  async function drainWarmQueue() {
+    draining = true;
+    try {
+      while (warming.size) {
+        if (active) await active.promise.catch(() => {});
+        const id = warming.values().next().value;
+        if (id === undefined) break;
+        warming.delete(id);
+        try {
+          await read(id);
+        } catch (error) {
+          // A foreground request can claim the worker while proof metadata is loading.
+          if (error.code === 'PROOF_OCR_BUSY' && active) warming.add(id);
+        }
+      }
+    } finally {
+      draining = false;
+    }
+  }
+
+  function warm(requestId) {
+    const id = String(requestId);
+    if (active?.id === id || results.get(id)?.expires > Date.now() || warming.size >= maxResults) return;
+    warming.add(id);
+    if (!draining) void drainWarmQueue();
+  }
+
+  return { read, forget, requireImage, warm };
 }
 
 export const registrationProofOcr = createRegistrationProofOcr();
 
 export function warmRegistrationProofOcr(requestId, mimeType) {
   if (!registrationProofOcrEnabled() || !isRegistrationProofOcrImage(mimeType)) return;
-  // Busy or unavailable scans can be retried by Admin. Approval never waits on OCR.
-  void registrationProofOcr.read(requestId).catch(() => {});
+  registrationProofOcr.warm(requestId);
 }

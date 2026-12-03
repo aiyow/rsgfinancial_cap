@@ -8,7 +8,6 @@ import DashboardLayout, { EmptyRow, Panel } from '../../components/DashboardLayo
 import useAuth from '../../hooks/useAuth'
 import { apiRequest } from '../../services/api'
 import { chartNumber as number, connectForecastLine } from '../../utils/forecastChart'
-import { forecastModelLabel } from '../../utils/forecastModelLabel'
 import UnitWaterAnalytics from '../../components/UnitWaterAnalytics'
 import ForecastMonitoring, { ForecastExplanation } from '../../components/ForecastMonitoring'
 import MonthRangeSelect from '../../components/MonthRangeSelect'
@@ -183,7 +182,7 @@ export default function AnalyticsPage() {
         </Panel>
       ) : (
         <>
-          <div className="mb-4 flex justify-end"><button type="button" onClick={() => setConfirmation({ type: 'REFRESH_FORECASTS' })} disabled={refreshingForecasts} className="inline-flex items-center gap-2 rounded-lg border border-emerald-600 bg-white px-4 py-2.5 text-sm font-bold text-emerald-700 transition hover:bg-emerald-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-60"><RefreshCw size={16} className={refreshingForecasts ? 'animate-spin' : ''} />{refreshingForecasts ? 'Refreshing forecasts...' : 'Refresh forecasts'}</button></div>
+          {canViewForecastQuality && <div className="mb-4 flex justify-end"><button type="button" onClick={() => setConfirmation({ type: 'REFRESH_FORECASTS' })} disabled={refreshingForecasts} className="inline-flex items-center gap-2 rounded-lg border border-emerald-600 bg-white px-4 py-2.5 text-sm font-bold text-emerald-700 transition hover:bg-emerald-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-60"><RefreshCw size={16} className={refreshingForecasts ? 'animate-spin' : ''} />{refreshingForecasts ? 'Refreshing forecasts...' : 'Refresh forecasts'}</button></div>}
           <Panel
             title={data?.latestForecast?.historicalPreview ? 'Imported history forecast coverage' : 'Latest forecast coverage'}
             description={data?.latestForecast?.historicalPreview
@@ -192,12 +191,6 @@ export default function AnalyticsPage() {
           >
             {!data ? <EmptyRow message="Loading forecast coverage..." /> : (
               <>
-                {data.latestForecast.modelName && (
-                  <p className="mb-3 text-sm font-semibold text-slate-700">
-                    {forecastModelLabel(data.latestForecast.modelName)}
-                    {data.latestForecast.localPreview && ' · Local preview'}
-                  </p>
-                )}
                 <div className="grid gap-4 sm:grid-cols-3">
                   <Metric label="Forecast month" value={month(data.latestForecast.forecastForMonth)} compact />
                   <Metric label="Ready" value={data.latestForecast.ready || 0} compact />
@@ -355,12 +348,6 @@ export default function AnalyticsPage() {
               ? `Saved forecasts for ${month(data.evaluationMonth)} compared with actual readings.`
               : 'Forecasts appear here when matching actual readings are available.'}
           >
-            {data?.latestForecast?.modelName && data.latestForecast.forecastForMonth &&
-              data.latestForecast.forecastForMonth !== data.evaluationMonth && (
-              <p className="mb-3 text-sm text-slate-600">
-                {data.latestForecast.historicalPreview ? 'The imported history forecast for' : 'The current forecast for'} {month(data.latestForecast.forecastForMonth)} uses {forecastModelLabel(data.latestForecast.modelName)}.
-              </p>
-            )}
             {data?.diagnostics.length ? (
               <ForecastResultsTable rows={data.diagnostics} showDetails={canViewForecastDetails} />
             ) : <EmptyRow message="No forecast has a matching actual month yet. Import five months, then import the holdout month." />}
